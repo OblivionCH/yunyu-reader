@@ -1,0 +1,12 @@
+{
+  "version": "1.0.0",
+  "code": 2,
+  "minAndroid": 8,
+  "publishedAt": "2026-12-28",
+  "notes": "首个 Android 版（1.0.0）\n- 书库在 GitHub、书本不进安装包；内置默认 Token，装上即可读书。\n- 支持 TXT / EPUB / PDF / Markdown / HTML，五套主题，离线缓存。\n- 用户名与个人上传区、批量发布查重、操作记录与撤销、分享消息。\n- 应用内检查更新：只走 GitHub 镜像下载并校验 SHA-256，无需手动下载或去软件中心。",
+  "apk": {
+    "name": "yunyu-reader-1.0.0.apk",
+    "size": 4088358,
+    "sha256": "7bd284e3dd0c0cfc852c32c72b349142437e17d2103203c56c6445bdebe6f586"
+  }
+}
