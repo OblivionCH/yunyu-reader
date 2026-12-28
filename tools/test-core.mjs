@@ -13,6 +13,7 @@ import {
   gitBlobSha, classifyDest, treeBlobMap, computeUndoEntries, msgVisibleTo, msgRecipients, filterMessages,
   MSG_NOTE_MAX, MSG_TTL_DAYS,
 } from '../web/js/core.js';
+import { GH_MIRROR, mirrorGithub } from '../web/js/util.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -412,4 +413,15 @@ test('分享消息：可见性、收件人与 60 天有效期', () => {
   assert.equal(filterMessages(all, 'bob', now + 60 * day).some((m) => m.id === 'm1'), false, '超过 60 天不再显示');
   assert.equal(MSG_TTL_DAYS, 60);
   assert.equal(MSG_NOTE_MAX, 200);
+});
+
+test('GitHub 链接统一走镜像，不走直链', () => {
+  assert.equal(GH_MIRROR, 'https://gh-proxy.com/');
+  assert.equal(mirrorGithub('https://github.com/OblivionCH/yunyu-reader'), 'https://gh-proxy.com/https://github.com/OblivionCH/yunyu-reader');
+  assert.equal(mirrorGithub('https://raw.githubusercontent.com/a/b/main/x.txt'), 'https://gh-proxy.com/https://raw.githubusercontent.com/a/b/main/x.txt');
+  assert.equal(mirrorGithub('https://gh-proxy.com/https://github.com/a/b'), 'https://gh-proxy.com/https://github.com/a/b', '已镜像不重复拼接');
+  assert.equal(mirrorGithub('https://api.github.com/repos/a/b'), 'https://api.github.com/repos/a/b', '带 Token 的 API 不经过第三方镜像');
+  assert.equal(mirrorGithub('https://example.com/a'), 'https://example.com/a');
+  assert.equal(mirrorGithub(''), '');
+  assert.equal(mirrorGithub(null), '');
 });

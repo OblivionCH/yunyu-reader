@@ -5,7 +5,7 @@ import {
   isValidUser, sameUser, personalDir, gitBlobSha, classifyDest, registryHas,
   parseTree, MSG_ROOT,
 } from './core.js';
-import { h, icon, brandMark, isNativeShell, openExternal, sleep } from './util.js';
+import { h, icon, brandMark, isNativeShell, openExternal, mirrorGithub, sleep } from './util.js';
 import {
   getGH, setGH, normalizeGH, getPrefs, setPrefs, THEMES, LAYOUTS, resolveLayout, DESKTOP_MIN_WIDTH,
   getProgress, recentProgress, removeProgress, removeAllMarks, migrateKey,
@@ -2043,8 +2043,9 @@ function buildSettings() {
     field('GitHub Token（可选）', h('div', { class: 'in-wrap' }, tokenIn, eyeBtn)),
     h('p', { class: 'set-hint' }, builtin
       ? '已内置默认 Token，无需填写；填入自己的 Token 可覆盖。'
-      : '公开仓库不填 Token 也能读；上传、改名、删除需要 Token（建议 Fine-grained，只勾选本仓库，Contents 读写即可）。Token 只保存在本机。 '),
-    builtin ? null : h('p', { class: 'set-hint' }, h('a', { href: 'https://github.com/settings/tokens?type=beta', target: '_blank', rel: 'noopener', text: '去 GitHub 创建 Token →' })),
+      : '公开仓库不填 Token 也能读；上传、改名、删除需要 Token（建议 Fine-grained，只勾选本仓库，Contents 读写即可）。Token 只保存在本机。'),
+    // Token 创建页需要 GitHub 登录态，镜像无法代理，这里只写路径、不放外链
+    builtin ? null : h('p', { class: 'set-hint', id: 'set-token-help', text: '创建 Token：GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens。' }),
   );
   let advOpen = !builtin;
   const advToggle = builtin
@@ -2245,7 +2246,7 @@ function buildSettings() {
       ),
     ),
     h('p', { class: 'set-desc slim', text: '只做「读」这件事的阅读器：书库在 GitHub，书本不随安装包分发，也能读本机文件。' }),
-    h('p', { class: 'set-hint' }, '代码与书库：', h('a', { href: REPO_URL, target: '_blank', rel: 'noopener', text: 'github.com/OblivionCH/yunyu-reader' })),
+    h('p', { class: 'set-hint' }, '代码与书库：', h('a', { href: mirrorGithub(REPO_URL), target: '_blank', rel: 'noopener', title: '经 gh-proxy.com 镜像打开', text: 'github.com/OblivionCH/yunyu-reader（镜像）' })),
     h('div', { id: 'updater-body' }),
   ));
 

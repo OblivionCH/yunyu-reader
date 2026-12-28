@@ -1,5 +1,13 @@
 # 更新日志
 
+## 未发布 · GitHub 链接统一走镜像
+
+- 新增 `mirrorGithub()` / `GH_MIRROR`（`web/js/util.js`）：`github.com` 与 `raw.githubusercontent.com` 链接统一改写为 `https://gh-proxy.com/` + 原地址；已镜像的不重复拼接；`api.github.com` 与其它外链保持原样。
+- 应用内 GitHub 外链全部改走镜像：设置页「在 GitHub 打开书库」、关于里的「代码与书库」链接；`openExternal()` 入口再兜底一次（原生壳与 H5 表现一致）。仓库网页链接只给仓库根地址（镜像不代理 `/tree` 子路径）。
+- 书籍文件下载改为镜像优先：`gh-proxy 镜像 → jsDelivr CDN → GitHub API（带 Token）→ raw 直连 → GitHub API（无 Token）`；加载提示同步显示当前源（如「正在下载（gh-proxy 镜像）…」）。
+- Token 创建页需要 GitHub 登录态，镜像无法代理：取消原「去 GitHub 创建 Token →」直链，改为写明创建路径（Settings → Developer settings → Personal access tokens → Fine-grained tokens）。带 Token 的 API 读写不经第三方镜像。
+- 测试：`npm test` 新增「GitHub 链接统一走镜像，不走直链」用例（18 组）；E2E 新增两条断言（关于链接为镜像地址、设置页无 GitHub 直链）；原生壳模拟改为断言外链以镜像地址交给系统浏览器。
+
 ## 未发布 · 阅读与观感三轮打磨（黑主题 PDF / 目录进度 / 翻页过渡）
 
 **纯黑主题 PDF**

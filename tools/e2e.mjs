@@ -485,6 +485,12 @@ async function main() {
     check(await ev(`return !!document.querySelector('#settings-page .set-card #set-status')`), '设置页渲染（GitHub 配置卡）');
     const defGH = await ev(`return { o: document.querySelector('#settings-page .ui-input') ? true : false }`);
     check(defGH.o, '设置页表单字段存在');
+    const linkInfo = await ev(`return {
+      about: (document.querySelector('.about-card a') || {}).href || '',
+      direct: Array.from(document.querySelectorAll('#settings-page a[href^="https://github.com"], #settings-page a[href^="http://github.com"]')).length,
+    }`);
+    check(linkInfo.about.startsWith('https://gh-proxy.com/https://github.com/OblivionCH/yunyu-reader'), '关于里的 GitHub 链接走镜像地址');
+    check(linkInfo.direct === 0, '设置页没有 GitHub 直链');
     await shot('18-settings');
 
     const welcomeKey = 'gh:示例/欢迎使用云屿读书.txt';

@@ -1,11 +1,11 @@
 // 云屿读书 · GitHub 书库访问层
-// 读：Git Trees API 列书单；文件字节多候选源（raw / jsDelivr / gh-proxy / contents API）
+// 读：Git Trees API 列书单；文件字节多候选源（gh-proxy 镜像 / jsDelivr → contents API / raw 直链兜底）
 // 写：Git Data API（blobs → trees → commits → refs），每次操作生成一个 commit
 import {
   joinPath, parseTree, bytesToBase64, base64ToBytes, basename,
   isValidUser, parseUserRegistry, registryHas, registryAdd, registryRemove, sameUser, personalDir,
 } from './core.js';
-import { sleep } from './util.js';
+import { sleep, mirrorGithub } from './util.js';
 
 const API = 'https://api.github.com';
 const TIMEOUT_MS = 20000;
@@ -123,10 +123,11 @@ export async function fetchBookBytes(cfg, relPath, onAttempt) {
   const apiRaw = `${API}/repos/${repo}/contents/${pathEnc}?ref=${branch}`;
   const rawUrl = `https://raw.githubusercontent.com/${repo}/${branch}/${pathEnc}`;
   const cands = [];
+  // 先走镜像（gh-proxy 实时转发 raw、jsDelivr CDN），官方直链只作最后兜底
+  cands.push({ name: 'gh-proxy 镜像', url: mirrorGithub(rawUrl), accept: null, auth: false });
+  cands.push({ name: 'jsDelivr CDN', url: `https://cdn.jsdelivr.net/gh/${repo}@${branch}/${pathEnc}`, accept: null, auth: false });
   if (cfg.token) cands.push({ name: 'GitHub API', url: apiRaw, accept: 'application/vnd.github.raw+json', auth: true });
   cands.push({ name: 'raw.githubusercontent.com', url: rawUrl, accept: null, auth: false });
-  cands.push({ name: 'jsDelivr CDN', url: `https://cdn.jsdelivr.net/gh/${repo}@${branch}/${pathEnc}`, accept: null, auth: false });
-  cands.push({ name: 'gh-proxy 镜像', url: `https://gh-proxy.com/${rawUrl}`, accept: null, auth: false });
   if (!cfg.token) cands.push({ name: 'GitHub API', url: apiRaw, accept: 'application/vnd.github.raw+json', auth: true });
 
   const errors = [];
@@ -454,8 +455,7 @@ export async function getCommitTree(cfg, ref) {
   return getTreeBySha(cfg, j.tree.sha);
 }
 
-/** 读取仓库网页地址 */
+/** 读取仓库网页地址：不直连 github.com，统一走镜像（镜像不代理 /tree 子路径，给仓库根地址） */
 export function repoWebUrl(cfg) {
-  const base = `https://github.com/${cfg.owner}/${cfg.repo}`;
-  return cfg.dir ? `${base}/tree/${encodeURIComponent(cfg.branch)}/${cfg.dir.split('/').map(encodeURIComponent).join('/')}` : base;
+  return mirrorGithub(`https://github.com/${cfg.owner}/${cfg.repo}`);
 }

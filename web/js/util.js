@@ -60,9 +60,20 @@ export function isNativeShell() {
   return !!(c && typeof c.isNativePlatform === 'function' && c.isNativePlatform());
 }
 
-/** 打开外链：原生壳优先 Browser 插件，其次 _system 交给系统浏览器；H5 新标签页打开 */
-export function openExternal(url) {
+/** GitHub 镜像前缀：应用内的 GitHub 链接与文件下载统一走镜像，不走直链 */
+export const GH_MIRROR = 'https://gh-proxy.com/';
+
+/** 把 GitHub 链接改写为镜像地址（已镜像或非 GitHub 链接原样返回；不带 Token 的 API 地址不改，鉴权写入仍走官方） */
+export function mirrorGithub(url) {
   const u = String(url || '');
+  if (!/^https?:\/\//i.test(u) || u.startsWith(GH_MIRROR)) return u;
+  if (/^https?:\/\/(?:www\.)?github\.com\//i.test(u) || /^https?:\/\/raw\.githubusercontent\.com\//i.test(u)) return GH_MIRROR + u;
+  return u;
+}
+
+/** 打开外链：原生壳优先 Browser 插件，其次 _system 交给系统浏览器；H5 新标签页打开。GitHub 链接一律改走镜像 */
+export function openExternal(url) {
+  const u = mirrorGithub(String(url || ''));
   if (!/^https?:\/\//i.test(u)) return;
   if (isNativeShell()) {
     const c = window.Capacitor;
