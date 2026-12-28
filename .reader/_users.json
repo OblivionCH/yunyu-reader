@@ -4,6 +4,10 @@
     "e2e-alice": {
       "createdAt": 1798452024364,
       "updatedAt": 1798452024364
+    },
+    "e2e-bob": {
+      "createdAt": 1798452191428,
+      "updatedAt": 1798452191428
     }
   }
 }
