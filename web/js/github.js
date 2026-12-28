@@ -99,7 +99,8 @@ export async function listShelf(cfg, { user = '' } = {}) {
       msgFiles.push({ path: e.path, name: basename(e.path), sha: e.sha || '', size: Number(e.size) || 0 });
     }
   }
-  return { items: parseTree(json, cfg.dir, { user }), truncated: !!json.truncated, msgFiles, treeSha: json.sha || '' };
+  // 注意：按分支名查 git/trees 时，接口返回的 sha 是分支头提交（commit）SHA，而不是树对象 SHA
+  return { items: parseTree(json, cfg.dir, { user }), truncated: !!json.truncated, msgFiles, headSha: json.sha || '' };
 }
 
 /** 查询书库内某个相对路径的文件（返回 {sha,size}|null|{dir:true}） */
@@ -197,6 +198,11 @@ function requireToken(cfg) {
   if (!cfg.owner || !cfg.repo) throw new GhError('还没有配置 GitHub 仓库，请先到「设置」填写', 0, 'no-repo');
 }
 
+/** 提交返回的新树 SHA（提交后书架刷新用它校验，避免目录树接口短暂返回旧树） */
+function treeOf(commit) {
+  return (commit && commit.tree && commit.tree.sha) || '';
+}
+
 /** 上传一本到书库目录下的 relPath（已存在则报 409，不覆盖） */
 export async function uploadBook(cfg, relPath, bytes, { message } = {}) {
   requireToken(cfg);
@@ -209,7 +215,7 @@ export async function uploadBook(cfg, relPath, bytes, { message } = {}) {
   const blobRes = await api(cfg, `${repoPath(cfg)}/git/blobs`, { method: 'POST', body: { content: bytesToBase64(bytes), encoding: 'base64' }, what: '上传文件内容' });
   const blob = await blobRes.json();
   const commit = await commitEntries(cfg, message || `上传 ${basename(full)}`, () => [{ path: full, mode: '100644', type: 'blob', sha: blob.sha }]);
-  return { commit: commit.sha, path: full };
+  return { commit: commit.sha, treeSha: treeOf(commit), path: full };
 }
 
 /** 移动 / 重命名：同一个 blob 换路径，原子提交，不重传内容 */
@@ -228,7 +234,7 @@ export async function moveBook(cfg, oldRel, newRel, { message } = {}) {
     { path: fullNew, mode: '100644', type: 'blob', sha: src.sha },
     { path: fullOld, mode: '100644', type: 'blob', sha: null },
   ]);
-  return { commit: commit.sha };
+  return { commit: commit.sha, treeSha: treeOf(commit) };
 }
 
 /** 删除 */
@@ -240,7 +246,7 @@ export async function deleteBook(cfg, relPath, { message } = {}) {
   const commit = await commitEntries(cfg, message || `删除 ${full.slice(cfg.dir.length + 1)}`, () => [
     { path: full, mode: '100644', type: 'blob', sha: null },
   ]);
-  return { commit: commit.sha };
+  return { commit: commit.sha, treeSha: treeOf(commit) };
 }
 
 /** 删除仓库任意路径的文件（不存在则视为已删除） */
@@ -251,7 +257,7 @@ export async function deleteRepoFile(cfg, fullPath, { message } = {}) {
   const commit = await commitEntries(cfg, message || `删除 ${fullPath}`, () => [
     { path: fullPath, mode: '100644', type: 'blob', sha: null },
   ]);
-  return { commit: commit.sha };
+  return { commit: commit.sha, treeSha: treeOf(commit) };
 }
 
 /** 读取仓库任意路径的文本文件（返回 {text, sha}；不存在返回 null） */
@@ -297,7 +303,7 @@ export async function syncTextFile(cfg, fullPath, text, { message, merge } = {})
       const blob = await blobRes.json();
       return [{ path: fullPath, mode: '100644', type: 'blob', sha: blob.sha }];
     });
-    return { commit: commit.sha, text: finalText };
+    return { commit: commit.sha, treeSha: treeOf(commit), text: finalText };
   } catch (e) {
     if (e && e.kind === 'unchanged') return { unchanged: true, text: finalText };
     throw e;
@@ -316,7 +322,7 @@ export async function createTextFile(cfg, fullPath, text, { message } = {}) {
   requireToken(cfg);
   const sha = await putBlob(cfg, text);
   const commit = await commitEntries(cfg, message || `创建 ${fullPath}`, () => [{ path: fullPath, mode: '100644', type: 'blob', sha }]);
-  return { commit: commit.sha, path: fullPath };
+  return { commit: commit.sha, treeSha: treeOf(commit), path: fullPath };
 }
 
 /** 移动仓库任意路径的文本文件（目标已存在则不覆盖） */
@@ -332,7 +338,7 @@ export async function moveRepoFile(cfg, oldPath, newPath, { message } = {}) {
     { path: newPath, mode: '100644', type: 'blob', sha },
     { path: oldPath, mode: '100644', type: 'blob', sha: null },
   ]);
-  return { commit: commit.sha };
+  return { commit: commit.sha, treeSha: treeOf(commit) };
 }
 
 // ---------- 用户注册表（.reader/_users.json） ----------

@@ -24,7 +24,7 @@ import { loadMessages, sendShare, visibleMessages, unreadCount, markRead, resolv
 import { actionSheet, confirmDialog, promptDialog, infoDialog, chooseFolderDialog, loadingOverlay, toast, openSheet, hasOpenSheet, closeTopSheet } from './ui.js';
 import { openBook, closeReader, isReaderOpen } from './reader.js';
 
-const APP_VERSION = '0.3.0';
+const APP_VERSION = '1.0.0';
 const REPO_URL = 'https://github.com/OblivionCH/yunyu-reader';
 const IS_NATIVE = isNativeShell(); // Capacitor 原生壳（APK）为 true；H5 / 预览 / E2E 为 false
 
@@ -399,7 +399,9 @@ async function boot() {
     },
     publish: (books) => publishBooks(books),
   };
-  // 应用内更新（APK 阶段接入 updater.js 后由它挂在 window.Updater；H5 下不存在则跳过）
+  // 更新模块等通用脚本通过 window.U.toast 弹提示
+  window.U = { toast };
+  // 应用内更新（APK 接入 updater.js 后挂在 window.Updater；H5 下也加载，用于检查 APK 版本）
   try {
     if (window.Updater && typeof window.Updater.init === 'function') window.Updater.init();
   } catch { /* 更新模块失败不影响阅读 */ }
@@ -417,11 +419,11 @@ async function reloadLocal() {
 }
 
 // ---------- GitHub 书库 ----------
-function refreshGH({ silent = false, force = false, expectTree = '' } = {}) {
+function refreshGH({ silent = false, force = false, expectHead = '' } = {}) {
   if (ghPromise) {
     if (!force) return ghPromise;
     // 强制刷新：先等上一次（可能读到提交前旧数据的）请求结束，再重新发起
-    return ghPromise.catch(() => {}).then(() => refreshGH({ silent, force: true, expectTree }));
+    return ghPromise.catch(() => {}).then(() => refreshGH({ silent, force: true, expectHead }));
   }
   state.ghStatus = 'loading';
   if (!silent) { renderBanner(); renderRefreshBtn(); }
@@ -430,9 +432,9 @@ function refreshGH({ silent = false, force = false, expectTree = '' } = {}) {
       const cfg = getGH();
       if (!cfg.owner || !cfg.repo) throw new Error('还没有配置 GitHub 仓库');
       let shelf = await GH.listShelf(cfg, { user: state.user });
-      // 刚提交完的一瞬间，GitHub 目录树接口偶尔会短暂返回旧树：给出期望的树 SHA 时校验并重试几次
-      for (let i = 1; expectTree && shelf.treeSha && shelf.treeSha !== expectTree && i <= 5; i++) {
-        await sleep(350 * i);
+      // 刚提交完的一瞬间，GitHub 目录树接口偶尔会短暂返回旧数据：给出期望的分支头提交 SHA 校验并重试（最长约 14 秒）
+      for (let i = 1; expectHead && shelf.headSha && shelf.headSha !== expectHead && i <= 8; i++) {
+        await sleep(400 * i);
         shelf = await GH.listShelf(cfg, { user: state.user });
       }
       const { items, truncated, msgFiles } = shelf;
@@ -459,9 +461,9 @@ function refreshGH({ silent = false, force = false, expectTree = '' } = {}) {
   return ghPromise;
 }
 
-async function refreshAfterChange({ expectTree = '' } = {}) {
+async function refreshAfterChange({ expectHead = '' } = {}) {
   await reloadLocal();
-  await refreshGH({ silent: true, force: true, expectTree });
+  await refreshGH({ silent: true, force: true, expectHead });
   await refreshCacheKeys(false);
   renderAll();
   updateSettingsLive();
@@ -570,7 +572,7 @@ function openUserDialog({ firstRun = false } = {}) {
           toast(old ? `用户名已改为「${raw}」` : `欢迎，${raw}！`);
           if (res.movedFiles || res.movedState) toast(`已迁移个人上传区 ${res.movedFiles} 个文件${res.movedState ? ' 与同步进度' : ''}`);
           if (old) toast('其他设备请也在设置里改成新名字，才能继续同步');
-          await refreshAfterChange({ expectTree: res.treeSha });
+          await refreshAfterChange({ expectHead: res.commit });
           if (cfg.token && getSyncCfg().enabled) syncNow().catch(() => {});
         } else {
           setUser(raw);
@@ -859,7 +861,7 @@ async function doUndo(op, rerender) {
     const bits = [`已撤销（${res.applied} 项变更）`];
     if (res.skipped.length) bits.push(`${res.skipped.length} 项因后续被修改未撤销：${res.skipped.slice(0, 2).map((s) => basename(s.path)).join('、')}${res.skipped.length > 2 ? ' 等' : ''}`);
     toast(bits.join('；'), { duration: 4800 });
-    await refreshAfterChange();
+    await refreshAfterChange({ expectHead: res.commit || '' });
     if (rerender) rerender();
   } catch (e) {
     loading.close();
@@ -1300,13 +1302,15 @@ async function renameBook(book) {
   const newName = sanitizeName(withSameExt(raw, book.name)).name;
   if (newName === book.name) return;
   const loading = loadingOverlay('正在重命名…');
+  let rnTree = '';
   try {
     if (book.source === 'github') {
       const newRel = joinPath(book.dir || book.folder, newName);
       if (state.gh.some((b) => b.path === newRel && b.key !== book.key)) throw new Error('同目录下已有同名文件');
-      await GH.moveBook(getGH(), book.path, newRel, { message: opMessage(`重命名：${book.path} → ${newRel}`, state.user) });
+      const mv = await GH.moveBook(getGH(), book.path, newRel, { message: opMessage(`重命名：${book.path} → ${newRel}`, state.user) });
       migrateKey(book.key, 'gh:' + newRel, { name: newName, title: bookTitle(newName) });
       await cacheMove(book.key, 'gh:' + newRel).catch(() => {});
+      rnTree = (mv && mv.commit) || '';
     } else {
       if (state.local.some((b) => b.id !== book.id && b.folder === book.folder && b.name === newName)) throw new Error('同目录下已有同名文件');
       await updateLocal(book.id, { name: newName });
@@ -1314,7 +1318,7 @@ async function renameBook(book) {
     }
     loading.close();
     toast('已重命名');
-    await refreshAfterChange();
+    await refreshAfterChange({ expectHead: rnTree });
   } catch (e) {
     loading.close();
     toast((e && e.message) || '重命名失败', { type: 'error', duration: 3600 });
@@ -1347,6 +1351,7 @@ async function doMoveGH(books, target) {
   const loading = loadingOverlay(`正在移动 0/${moving.length}…`);
   const namesAt = (personal, folder) => new Set(state.gh.filter((b) => !!b.personal === !!personal && (b.folder || '') === folder).map((b) => b.name));
   let done = 0; const fails = [];
+  let treeSha = '';
   for (const b of moving) {
     loading.update(`正在移动 ${done + fails.length + 1}/${moving.length}：${b.title}`);
     const existing = namesAt(b.personal, target);
@@ -1355,7 +1360,8 @@ async function doMoveGH(books, target) {
     const newDir = b.personal ? personalDir(state.user, target) : target;
     const newRel = joinPath(newDir, name);
     try {
-      await GH.moveBook(getGH(), b.path, newRel, { message: opMessage(`移动：${b.path} → ${newRel}`, state.user) });
+      const mv = await GH.moveBook(getGH(), b.path, newRel, { message: opMessage(`移动：${b.path} → ${newRel}`, state.user) });
+      treeSha = (mv && mv.commit) || treeSha;
       existing.add(name);
       migrateKey(b.key, 'gh:' + newRel, { folder: target, name, title: bookTitle(name) });
       await cacheMove(b.key, 'gh:' + newRel).catch(() => {});
@@ -1368,7 +1374,7 @@ async function doMoveGH(books, target) {
   loading.close();
   if (fails.length) toast(`已移动 ${done} 本，${fails.length} 本失败：${fails[0]}`, { type: 'error', duration: 4200 });
   else toast(`已移动 ${done} 本到「${target || '根目录'}」`);
-  await refreshAfterChange();
+  await refreshAfterChange({ expectHead: treeSha });
 }
 
 async function doMoveLocal(books, target) {
@@ -1409,10 +1415,12 @@ async function deleteBooks(books) {
   if (!ok) return;
   const loading = loadingOverlay('正在删除…');
   let done = 0; const fails = [];
+  let treeSha = '';
   for (const b of gh) {
     loading.update(`正在删除 ${done + fails.length + 1}/${books.length}：${b.title}`);
     try {
-      await GH.deleteBook(getGH(), b.path, { message: opMessage(`删除：${b.path}`, state.user) });
+      const del = await GH.deleteBook(getGH(), b.path, { message: opMessage(`删除：${b.path}`, state.user) });
+      treeSha = (del && del.commit) || treeSha;
       removeProgress(b.key); removeAllMarks(b.key); done++;
       await cacheDelete(b.key).catch(() => {});
     } catch (e) {
@@ -1432,7 +1440,7 @@ async function deleteBooks(books) {
   if (fails.length) toast(`已删除 ${done} 本，${fails.length} 本失败：${fails[0]}`, { type: 'error', duration: 4500 });
   else toast(`已删除 ${done} 本`);
   if (state.managing && state.selected.size === 0) { /* 留在管理模式，方便继续整理 */ }
-  await refreshAfterChange();
+  await refreshAfterChange({ expectHead: treeSha });
 }
 
 // ---------- 添加 / 导入 / 上传 ----------
@@ -1609,6 +1617,7 @@ async function doUpload(files, target, scope = 'personal') {
   if (!picks.length) { toast('没有要上传的文件'); return; }
   const loading = loadingOverlay(`正在上传 0/${picks.length}…`);
   let done = 0; const fails = [];
+  let treeSha = '';
   for (let i = 0; i < picks.length; i++) {
     const p = picks[i];
     const it = p.item;
@@ -1616,7 +1625,8 @@ async function doUpload(files, target, scope = 'personal') {
     const rel = joinPath(baseDir, p.name);
     loading.update(`正在上传 ${i + 1}/${picks.length}：${p.name}`);
     try {
-      await GH.uploadBook(cfg, rel, it.bytes, { message: opMessage(`上传：${rel}`, state.user) });
+      const up = await GH.uploadBook(cfg, rel, it.bytes, { message: opMessage(`上传：${rel}`, state.user) });
+      treeSha = (up && up.commit) || treeSha;
       done++;
     } catch (err) {
       fails.push(`${it.name}：${(err && err.message) || err}`);
@@ -1636,7 +1646,7 @@ async function doUpload(files, target, scope = 'personal') {
     if (personal && state.source === 'github') state.source = 'mine';
     if (state.folder !== 'all' && state.folder !== target) state.folder = target || 'all';
   }
-  await refreshAfterChange();
+  await refreshAfterChange({ expectHead: treeSha });
 }
 
 /**
@@ -1795,13 +1805,15 @@ async function publishBooks(books) {
   if (!picks.length) { toast('没有要发布的文件'); return; }
   const loading = loadingOverlay(`正在发布 0/${picks.length}…`);
   let done = 0; const fails = [];
+  let treeSha = '';
   for (let i = 0; i < picks.length; i++) {
     const p = picks[i];
     const b = p.item.book;
     const newRel = joinPath(target, p.name);
     loading.update(`正在发布 ${i + 1}/${picks.length}：${p.name}`);
     try {
-      await GH.moveBook(cfg, b.path, newRel, { message: opMessage(`发布：${b.path} → ${newRel}`, state.user) });
+      const mv = await GH.moveBook(cfg, b.path, newRel, { message: opMessage(`发布：${b.path} → ${newRel}`, state.user) });
+      treeSha = (mv && mv.commit) || treeSha;
       migrateKey(b.key, 'gh:' + newRel, { folder: target, name: p.name, title: bookTitle(p.name) });
       await cacheMove(b.key, 'gh:' + newRel).catch(() => {});
       state.selected.delete(b.key);
@@ -1814,7 +1826,7 @@ async function publishBooks(books) {
   loading.close();
   if (fails.length) toast(`已发布 ${done} 本，${fails.length} 本失败：${fails[0]}`, { type: 'error', duration: 4600 });
   else toast(`已发布 ${done} 本到公用书库「${target || '根目录'}」`);
-  await refreshAfterChange();
+  await refreshAfterChange({ expectHead: treeSha });
 }
 
 // ---------- 分享图书（写一条消息到 .reader/_msg/） ----------
@@ -1912,9 +1924,13 @@ async function shareBook(book) {
         rel = joinPath(pdir, uniqueName(book.name, used));
         exist = null;
       }
-      if (!exist) await GH.uploadBook(cfg, rel, bytes, { message: opMessage(`上传：${rel}`, state.user) });
+      let upTree = '';
+      if (!exist) {
+        const up = await GH.uploadBook(cfg, rel, bytes, { message: opMessage(`上传：${rel}`, state.user) });
+        upTree = (up && up.commit) || '';
+      }
       loading.close();
-      await refreshAfterChange();
+      await refreshAfterChange({ expectHead: upTree });
       target = state.gh.find((x) => x.path === rel);
       if (!target) {
         const name = basename(rel);

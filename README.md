@@ -1,11 +1,13 @@
 # 云屿读书 · yunyu-reader
 
-一个「书库在 GitHub、书本不在安装包里」的个人阅读器。当前为 **v0.3.0 H5 预览版（含发布前界面打磨）**：桌面版式、离线缓存、进度云同步、用户名与个人上传区、发布查重、操作记录与撤销、分享消息，以及面向 APK 的原生壳适配（返回键、外链、设置精简）；后续再落成 Android APK。
+一个「书库在 GitHub、书本不在安装包里」的个人阅读器。当前版本 **v1.0.0**：Android APK 与 H5 预览共用同一份 `web/` 代码——五种阅读器、五套主题、桌面 / 手机版式、离线缓存、进度云同步、用户名与个人上传区、发布查重、操作记录与撤销、分享消息；APK 内置默认 Token，并支持应用内自动更新。
 
 - 方案文档：[云屿读书-需求与实现方案.md](./云屿读书-需求与实现方案.md)
 - 更新日志：[CHANGELOG.md](./CHANGELOG.md)
 - 书库目录：[`books/`](./books)（进仓库维护，**打包时不会进 APK**）
-- 目标仓库：`OblivionCH/yunyu-reader`　目标包名：`club.yunyu.reader`
+- 仓库：`OblivionCH/yunyu-reader`　包名：`club.yunyu.reader`
+- APK 下载（GitHub Release，经镜像）：<https://gh-proxy.com/https://github.com/OblivionCH/yunyu-reader/releases/latest>
+- 云屿软件中心（MCHub，局域网）：搜索「云屿读书」或访问 `http://127.0.0.1:8787/a/club.yunyu.reader`
 
 ## 本地运行（H5）
 
@@ -16,7 +18,18 @@ npm test          # core 纯逻辑单测
 npm run e2e       # 无头 Chrome 冒烟：手机视口全流程 + 桌面版式段（可选）
 ```
 
-不需要 `npm install`：`web/` 是纯静态站点，第三方库已放在 `web/vendor/`。
+H5 预览不需要 `npm install`：`web/` 是纯静态站点，第三方库已放在 `web/vendor/`。构建 APK 才需要 `npm ci`、JDK 21 与 Android SDK 35。
+
+## Android APK 与发布
+
+- **安装**：安装 `yunyu-reader-<版本>.apk`；首次覆盖升级时系统会要求允许「安装未知应用」，开启即可。
+- **应用内更新**：启动自动检查新版本（「设置 → 关于 → 应用更新」也可手动检查 / 下载并安装）。版本清单与 APK 只走 GitHub 镜像（`gh-proxy.com` → `ghproxy.net` → `cdn.gh-proxy.com`，失败自动切换并冷却），下载后校验 SHA-256，再调起系统安装覆盖升级；**不必重下安装包，也不必去软件中心**。「忽略此版本」按版本号记忆，新版本出现会再次提示。未授权安装时会跳到系统设置页，开启返回后自动续装。
+- **两个渠道同一份包**：GitHub Release 与云屿软件中心（MCHub）发布的是同一个 CI 产物、同一 SHA-256；应用内更新只读 GitHub Release 的 `version.json` 与 APK（经镜像）。
+- **发版**：`npm run bump -- X.Y.Z --notes "更新说明"` 同步 `android/app/build.gradle`（`versionCode` +1、`versionName`）、`package.json`、`web/updater.config.js`、`releases/notes/X.Y.Z.md`；提交后 `git tag vX.Y.Z && git push origin main --tags` 触发 `.github/workflows/release.yml` 签名构建、生成 `releases/version.json` 并发布 GitHub Release；随后用从镜像拉回的同一份 APK 执行 `npm run publish:mchub -- --apk dist/yunyu-reader-X.Y.Z.apk`，最后 `npm run verify:release -- --apk dist/yunyu-reader-X.Y.Z.apk --cert <证书SHA256>` 全绿才算发完。
+- **签名证书**：一包一证、终身不变。当前证书 SHA-256：`B3:B9:B8:31:A6:FE:FE:75:90:36:64:A7:38:77:29:20:C3:58:7E:5E:BC:D5:5C:F0:32:F2:22:48:C6:89:53:E4`；keystore 与 `signing.env` 在 `.tools/`（已 `.gitignore`，绝不入库）；CI 使用仓库 Secrets `ANDROID_KEYSTORE_BASE64 / ANDROID_STORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD`。
+- **内置默认 Token**：本地由 `web/js/local-token.js`（已 `.gitignore`）提供；CI 构建前用仓库 Secret `BUILTIN_GH_TOKEN` 生成该文件（未配置则警告并构建不含默认 Token 的包，设置页手填 Token 即可）。
+- **本机构建**：`bash tools/build-apk.sh`（在 Git Bash 中执行；Windows 下 `npm run apk` 经 cmd 调用可能找不到 Git Bash），产物 `dist/yunyu-reader.apk`；本地包只用于验证编译，**发版与上架必须使用 CI 产物**。
+- **图标与启动图**：由 `web/img/icon.svg` 生成到 `android/app/src/main/res/`（自适应图标前景 + 背景 `#3D6E8F`、各密度 `ic_launcher` / `ic_launcher_round`、横竖屏启动图 `#f4f6f3` + 居中图标）。
 
 ## 第一次用
 
@@ -30,7 +43,7 @@ npm run e2e       # 无头 Chrome 冒烟：手机视口全流程 + 桌面版式�
 ## 界面与设置（发布前打磨）
 
 - **设置页 4 张卡**：书库连接 / 账号与同步 / 阅读与缓存 / 记录与数据（含关于）。仓库、分支、目录与 Token 收在「高级设置」里；原生壳内置默认 Token 时只显示书库摘要，并可展开「高级设置」测试连接。原来的「技术信息」收进默认折叠的折叠区。
-- **原生壳行为**（Capacitor 打包后生效，H5 预览不受影响）：系统返回键按「关弹层 → 退阅读器 → 设置页回书架 → 退出管理 → 退出应用」逐级处理；外链用系统浏览器打开；「添加」菜单不列「导入本机文件夹」，设置页不列「界面版式」；`#updater-body` 留给应用内更新模块。
+- **原生壳行为**（APK / Capacitor 原生壳内生效，H5 预览不受影响）：系统返回键按「关弹层 → 退阅读器 → 设置页回书架 → 退出管理 → 退出应用」逐级处理；外链用系统浏览器打开；「添加」菜单不列「导入本机文件夹」，设置页不列「界面版式」；设置页「关于」内嵌应用更新面板（启动自动检查 / 手动检查 / 下载并安装）。
 - **GitHub 链接与下载走镜像**：应用内的 GitHub 外链（关于里的仓库链接、设置页「在 GitHub 打开书库」）与书籍文件读取都先走 `gh-proxy.com` 镜像（再退 jsDelivr / 官方 API），不走直链；带 Token 的 `api.github.com` 读写仍直连官方，不经第三方镜像。Token 创建页需要 GitHub 登录态，只写路径不放外链。
 - **操作记录**：摘要改成人话（上传 / 删除 / 发布 / 改名 / 移动《书名》），并按「今天 / 昨天 / 日期」分组，撤销按钮改为描边样式。
 - **书架与阅读器细节**：没有个人上传时不显示「我的上传」；只有一个目录时不占目录行；统计只显示「共 N 本 · 显示 M 本」；toast 只留一条、弹层打开时移到顶部（弹层后开也会跟着移）；封面 12 色 × 3 变体；移动端字号与热区上调，阅读器滑杆更好拖，首次进入提示一次翻页手势；Markdown 表格按词换行。
@@ -41,7 +54,7 @@ npm run e2e       # 无头 Chrome 冒烟：手机视口全流程 + 桌面版式�
 
 同一份代码同时当手机 H5 和电脑网页用，不另开第二套版本：
 
-- **自动**（默认）：窄屏（手机 / 未来的 APK）走手机版式；窗口宽 ≥ 1024px 自动切桌面版式。
+- **自动**（默认）：窄屏（手机 / APK）走手机版式；窗口宽 ≥ 1024px 自动切桌面版式。
 - **手机版式**：电脑上显示 430~480px 手机框，就是手机 H5 的样子，专门用来在电脑上测试手机版。
 - **桌面版式**：左侧栏（导航 / 来源 / 目录 / 刷新 / 版式切换）+ 多列书架 + 更宽的阅读区（翻页时可选「双栏」），键盘 ← → / 空格 / PageUp / PageDown / Home / End 翻页，鼠标移到底部自动显示工具栏。
 
@@ -68,14 +81,17 @@ npm run e2e       # 无头 Chrome 冒烟：手机视口全流程 + 桌面版式�
 | 路径 | 作用 | 进 APK？ |
 | --- | --- | --- |
 | `web/` | 前端（Capacitor 的 `webDir`） | ✅ |
+| `android/` | Capacitor 7 Android 工程（`club.yunyu.reader`）与 `AppUpdatePlugin` | — |
+| `releases/` | `version.json` 版本清单（CI 生成回写）与 `notes/<版本>.md` 发版说明 | ❌ |
 | `books/` | 书库：书单与书本文件，按子目录分类；`_` 或 `.` 开头的文件不显示 | ❌ |
 | `books/_users/<用户名>/` | 各人的个人上传区（只有本人在「我的上传」看到；发布后移到公用目录） | ❌ |
 | `.reader/` | 运行时在仓库里生成的隐藏数据：`<用户名>/state.json` 进度书签、`_users.json` 用户注册表、`_msg/*.json` 分享消息 | ❌ |
 | `samples/` | 本机导入用的测试样例 | ❌ |
-| `tools/` | 本地服务、打包守卫、单测、端到端冒烟、样例生成 | ❌ |
 | `.github/workflows/ci.yml` | push / PR 自动跑 `npm run check` 与 `npm test` | ❌ |
+| `.github/workflows/release.yml` | 推 `v*` tag 自动签名构建、发 GitHub Release 并回写 `version.json` | ❌ |
+| `tools/` | 本地服务、打包守卫、单测、E2E、APK 构建 / 版本升级 / 发版 / MCHub 上架 / 发版核验脚本 | ❌ |
 
-## 支持格式（v0.3）
+## 支持格式（v1.0）
 
 EPUB · PDF · TXT（UTF-8 / GBK 自动识别，自动分章）· Markdown · HTML · 图片（png/jpg/webp/gif）。
 MOBI / AZW3 / FB2 / CBZ / DOCX 已识别并提示「待支持」，方案见文档 §6.1；下一步候选：DOCX / CBZ、全文搜索、PDF 文本层与页码跳转。
@@ -86,7 +102,7 @@ MOBI / AZW3 / FB2 / CBZ / DOCX 已识别并提示「待支持」，方案见文�
 - 书本只存在 GitHub `books/` 或本机书架，`web/` 内任何书籍文件都会被 `npm run check` 拦下。
 - 仓库运行时文件只放在 `.reader/`（同步状态、用户注册表、分享消息），不放进 `books/` 的公用区，也不会进入安装包。
 - 多人共用书库：信任所有用户、没有管理员；应用内只做普通提交（不提供强推），建议在 GitHub 仓库设置里对 `main` 开启分支保护、禁止强推与删除。
-- APK 阶段沿用 `apk-release-update` 规范：一包一证、versionCode 单调递增、GitHub Release 与 MCHub 同一产物同一 SHA-256。
-- **APK 预置默认 Token（可选）**：复制 `web/js/local-token.example.js` 为 `web/js/local-token.js` 并填入 Token（该文件已列入 `.gitignore`，**绝不提交到公开仓库**）。它只在 Capacitor 原生壳（`isNativePlatform()`）里生效，作为内置默认 GitHub Token 免去首次填写；公开 H5、本机 `npm run serve` 预览与 E2E 都不会加载它。设置页可填自己的 Token 覆盖，留空即回退内置。
+- 发版沿用 `apk-release-update` 规范：一包一证、`versionCode` 单调递增、版本三处一致（`build.gradle` / `updater.config.js` / `releases/notes/<ver>.md`）、GitHub Release 与 MCHub 同一 CI 产物同一 SHA-256；应用内更新只走 GitHub 镜像，不走 `github.com` 直链。
+- **APK 预置默认 Token**：`web/js/local-token.js` 已列入 `.gitignore`，**绝不提交到公开仓库**。它只在 Capacitor 原生壳（`isNativePlatform()`）里生效，作为内置默认 GitHub Token 免去首次填写；公开 H5、本机 `npm run serve` 预览与 E2E 都不会加载它。设置页可填自己的 Token 覆盖，留空即回退内置；CI 构建时由仓库 Secret `BUILTIN_GH_TOKEN` 注入。
   - 注意：APK 分发后 token 可被解包获得，只建议给「本来就让所有人写」的公开书库用；token 有效期（Fine-grained 常见 30/90 天）到期后需重新生成、替换本文件并重新打包。
   - 换电脑 / 重新 clone 仓库后需要重新创建该文件；若不需要内置，不创建（或删掉）即可。

@@ -1,6 +1,30 @@
 # 更新日志
 
-## 未发布 · GitHub 链接统一走镜像
+## v1.0.0 · 2026-12-28（首个 Android APK）
+
+**Android 工程与打包**
+- 新增 Capacitor 7 Android 工程（`android/`、`capacitor.config.json`）：`appId club.yunyu.reader`、应用名「云屿读书」、`webDir: web`、`androidScheme: http`；接入 `@capacitor/app`（系统返回键）与 `@capacitor/browser`（外链交给系统浏览器）。
+- 应用图标与启动图由 `web/img/icon.svg` 生成：各密度 `ic_launcher` / `ic_launcher_round` / 自适应前景（背景 `#3D6E8F`）与横竖屏启动图（`#f4f6f3` 底色 + 居中图标）。
+- `AndroidManifest.xml` 增加 `REQUEST_INSTALL_PACKAGES`（应用内安装）；`MainActivity` 注册 `AppUpdatePlugin`；`build.gradle` 接入 release 签名配置（环境变量 `ANDROID_*` 优先，本地回退 `.tools/signing.env`）。
+- 构建脚本 `tools/build-apk.sh`：自动发现 JDK 21 / Android SDK 35；修正 `JAVA_HOME` / `ANDROID_HOME` 未设置时 `set -u` 报错；Gradle wrapper 改用可达的镜像（`gradle-8.11.1-bin`）。
+
+**应用内更新（不重下、不去软件中心）**
+- 接入 `apk-release-update` 模块：`web/js/updater.js`、`web/updater.config.js`、`android/.../AppUpdatePlugin.java`、设置页「应用更新」面板（`#updater-body`）、书架顶部更新横幅（`#update-banner`）、`window.U.toast` 提示。
+- 启动自动检查更新，设置页可「检查更新 / 下载并安装 / 继续安装」；版本清单与 APK 只走 GitHub 镜像（`gh-proxy.com` → `ghproxy.net` → `cdn.gh-proxy.com`，镜像失败冷却 10 分钟并自动切换），下载后校验 SHA-256；未授权「安装未知应用」时跳转系统设置页，返回后自动续装；「忽略此版本」按版本号记忆。升级只替换 APK，应用数据与本机书架保留。
+- `window.Updater` 与 `#updater-body` 原预留点正式启用；H5 预览下同样显示更新面板（Web 端下载走浏览器保存）。
+
+**发布流水线与双渠道**
+- `.github/workflows/release.yml`：推送 `v*` tag 触发，校验 tag = `versionName`，CI 使用 Secrets 签名构建，生成 `releases/version.json` 与 `dist/release-notes.md`，发布 GitHub Release（`yunyu-reader-<ver>.apk` + `version.json`）并回写 `releases/version.json` 到 `main`。
+- 内置默认 Token 不入库：CI 构建前用仓库 Secret `BUILTIN_GH_TOKEN` 生成 `web/js/local-token.js`（已 `.gitignore`）；未配置该 Secret 时警告并构建不含默认 Token 的包。
+- 发布脚本：`tools/release.mjs`、`tools/bump-version.mjs`、`tools/publish-mchub.mjs`、`tools/verify-release.mjs`；`npm run bump` 同步 `build.gradle` / `package.json` / `updater.config.js` / `releases/notes/<ver>.md`；`npm run publish:mchub` 用同一份 CI APK 上架云屿软件中心；`npm run verify:release` 核对版本、清单、SHA-256、签名指纹、MCHub 与镜像可达性。
+- 版本：`v1.0.0`（`versionCode 2`）；签名证书 SHA-256：`B3:B9:B8:31:A6:FE:FE:75:90:36:64:A7:38:77:29:20:C3:58:7E:5E:BC:D5:5C:F0:32:F2:22:48:C6:89:53:E4`（一包一证，keystore 存 `.tools/` 不入库）。
+
+**稳定性修复**
+- 提交后的书架刷新统一带上提交返回的新分支头提交 SHA 校验（最多重试 8 次、约 14 秒），覆盖注册/改名、重命名、移动、发布、上传、删除与撤销；修复 GitHub 目录树接口短暂返回旧数据时书架更新滞后的问题（`git/trees/<分支>` 返回的 `sha` 是分支头提交 SHA，不是树对象 SHA，校验必须用提交 SHA）。
+
+### 发版前历史改动（均包含在 v1.0.0）
+
+#### GitHub 链接统一走镜像
 
 - 新增 `mirrorGithub()` / `GH_MIRROR`（`web/js/util.js`）：`github.com` 与 `raw.githubusercontent.com` 链接统一改写为 `https://gh-proxy.com/` + 原地址；已镜像的不重复拼接；`api.github.com` 与其它外链保持原样。
 - 应用内 GitHub 外链全部改走镜像：设置页「在 GitHub 打开书库」、关于里的「代码与书库」链接；`openExternal()` 入口再兜底一次（原生壳与 H5 表现一致）。仓库网页链接只给仓库根地址（镜像不代理 `/tree` 子路径）。
@@ -8,7 +32,7 @@
 - Token 创建页需要 GitHub 登录态，镜像无法代理：取消原「去 GitHub 创建 Token →」直链，改为写明创建路径（Settings → Developer settings → Personal access tokens → Fine-grained tokens）。带 Token 的 API 读写不经第三方镜像。
 - 测试：`npm test` 新增「GitHub 链接统一走镜像，不走直链」用例（18 组）；E2E 新增两条断言（关于链接为镜像地址、设置页无 GitHub 直链）；原生壳模拟改为断言外链以镜像地址交给系统浏览器。
 
-## 未发布 · 阅读与观感三轮打磨（黑主题 PDF / 目录进度 / 翻页过渡）
+#### 阅读与观感三轮打磨（黑主题 PDF / 目录进度 / 翻页过渡）
 
 **纯黑主题 PDF**
 - 纯黑主题下去掉 PDF 反色后的对比度抬底与页面投影（`invert(1) hue-rotate(180deg) brightness(.6)`、`box-shadow: none`）：暗底与纯黑页面完全融为一体，文字压到与主题墨色一致的灰；夜间主题保持原有反色参数。
@@ -25,7 +49,7 @@
 **测试**
 - E2E 新增「EPUB 目录高亮当前章并显示本章进度细线」断言；截图脚本补拍纯黑 PDF（`after/12c-pdf-black.png`）、PDF 目录（`12d-pdf-toc.png`）、EPUB 目录（`11b-epub-toc.png`），并校验 TXT 翻页过渡类在动画中生效、目录细线宽度与当前章一致。
 
-## 未发布 · 阅读与观感二轮打磨
+#### 阅读与观感二轮打磨
 
 **配色**
 - 五套阅读主题的次级文字（副标题、页码/百分比、弹层标签、未选中的选项等）统一提高对比度到 ≥ 4.5:1：纸白 `#766b5c`、羊皮 `#77634a`、护眼绿 `#48614f`、夜间 `#93a0af`、纯黑 `#8a8a8a`（同步 `THEMES` 与 `reader.css` 变量）。
@@ -42,7 +66,7 @@
 **测试**
 - 截图脚本补拍：首开手势提示位置（应不遮挡底栏）、toast 随弹层移到顶部、PDF 夜间反色三组对照图（`_tmp/review-shots/round2/` 与 `after/12b-pdf-night.png`）。
 
-## 未发布 · 发布前界面打磨（原生壳适配 / 设置合并 / 阅读器细节）
+#### 发布前界面打磨（原生壳适配 / 设置合并 / 阅读器细节）
 
 **原生壳适配（为 APK 做准备）**
 - 系统返回键接入 `App.backButton`：弹层 → 阅读器 → 设置页回书架 → 退出管理模式 → 书架根页退出应用。外链统一走 `openExternal`（原生用 `Browser` 插件 / 系统浏览器，H5 新窗口）；`window.YY.native` / `window.YY.back` 供调试与更新模块使用。
@@ -67,7 +91,7 @@
 **测试**
 - E2E 残留清理覆盖 `e2e-alice / e2e-alice2 / e2e-bob` 三个测试用户，并在桌面段收尾后再清一次同步文件与测试书。
 
-## 未发布 · APK 预置默认 Token（工程）
+#### APK 预置默认 Token（工程）
 
 - 新增本地 `web/js/local-token.js`（`.gitignore` 已忽略、不进公开仓库；示例见 `web/js/local-token.example.js`）：仅在 Capacitor 原生壳（APK）中载入为内置默认 GitHub Token，免首次在设置页填写；公开 H5、本机预览与 E2E 不加载。设置页仍可填自己的 Token 覆盖，清空即回退内置。
 - `store.js` 增加内置 Token 回退（`setBuiltinToken` / `hasBuiltinToken`），`app.js` 启动时在原生环境动态导入（缺失则静默回退手填）；设置页在启用内置时给出说明。

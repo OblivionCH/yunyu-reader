@@ -83,5 +83,5 @@ export async function undoOp(cfg, sha, user = '') {
     if (e && e.kind === 'empty') empty = true;
     else throw e;
   }
-  return { commit: res ? res.sha : '', applied, skipped, paths, empty };
+  return { commit: res ? res.sha : '', treeSha: (res && res.tree && res.tree.sha) || '', applied, skipped, paths, empty };
 }

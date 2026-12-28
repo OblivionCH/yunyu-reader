@@ -12,3 +12,7 @@ Thumbs.db
 
 # 本机构建凭据（APK 内置默认 Token），不进公开仓库
 web/js/local-token.js
+
+# 签名证书与本地构建产物（绝不入库）
+*.jks
+*.keystore

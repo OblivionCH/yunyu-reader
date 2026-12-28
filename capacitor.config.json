@@ -1,0 +1,12 @@
+{
+  "appId": "club.yunyu.reader",
+  "appName": "云屿读书",
+  "webDir": "web",
+  "server": {
+    "androidScheme": "http"
+  },
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#f4f6f3"
+  }
+}
