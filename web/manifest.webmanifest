@@ -1,0 +1,15 @@
+{
+  "name": "云屿读书",
+  "short_name": "云屿读书",
+  "description": "书库在 GitHub、书本不进安装包的个人电子书与文档阅读器",
+  "lang": "zh-CN",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f4f6f3",
+  "theme_color": "#3d6e8f",
+  "icons": [
+    { "src": "img/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

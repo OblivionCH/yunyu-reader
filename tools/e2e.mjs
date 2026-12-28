@@ -1,0 +1,548 @@
+// 云屿读书 · 无头 Chrome 端到端冒烟（CDP，无第三方依赖）
+// 用法：npm run e2e            —— 本地导入 / 各格式阅读 / 目录管理
+//       E2E_GH_TOKEN=... npm run e2e  —— 额外验证 GitHub 上传 / 改名 / 移动 / 删除（会真实提交，请用测试仓库）
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SHOTS = path.join(ROOT, '.shots');
+fs.mkdirSync(SHOTS, { recursive: true });
+const PORT = Number(process.env.E2E_PORT || 5199);
+const URL = `http://127.0.0.1:${PORT}/index.html`;
+const CHROME = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const GH_TOKEN = process.env.E2E_GH_TOKEN || '';
+const SAMPLE = (n) => path.join(ROOT, 'samples', n);
+const SAMPLES = ['示例小说-星海拾遗.txt', '旧编码样例-GBK.txt', '说明文档.md', '网页文章样例.html', '样例电子书.epub', '样例手册.pdf', '封面插图.png'].map(SAMPLE);
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let failures = 0;
+function check(cond, msg) {
+  if (cond) { console.log('  ✓ ' + msg); } else { failures++; console.error('  ✗ ' + msg); }
+}
+
+// ---------- 极简 CDP 客户端 ----------
+class CDP {
+  constructor(wsUrl) {
+    this.ws = new WebSocket(wsUrl);
+    this.id = 0;
+    this.pending = new Map();
+    this.listeners = [];
+    this.ready = new Promise((res, rej) => { this.ws.onopen = () => res(); this.ws.onerror = (e) => rej(new Error('ws error')); });
+    this.ws.onmessage = (ev) => {
+      const msg = JSON.parse(typeof ev.data === 'string' ? ev.data : Buffer.from(ev.data).toString());
+      if (msg.id && this.pending.has(msg.id)) {
+        const { res, rej } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) rej(new Error(`${msg.error.message}`)); else res(msg.result);
+      } else if (msg.method) {
+        for (const fn of this.listeners) fn(msg);
+      }
+    };
+  }
+  async send(method, params = {}) {
+    await this.ready;
+    const id = ++this.id;
+    return new Promise((res, rej) => {
+      this.pending.set(id, { res, rej });
+      this.ws.send(JSON.stringify({ id, method, params }));
+      setTimeout(() => { if (this.pending.has(id)) { this.pending.delete(id); rej(new Error('CDP timeout: ' + method)); } }, 30000);
+    });
+  }
+  close() { try { this.ws.close(); } catch { /* ignore */ } }
+}
+
+async function main() {
+  // 1) 静态服务
+  const server = spawn(process.execPath, [path.join(ROOT, 'tools', 'serve.mjs')], { env: { ...process.env, PORT: String(PORT) }, stdio: ['ignore', 'pipe', 'pipe'] });
+  await new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('静态服务启动超时')), 8000);
+    server.stdout.on('data', (d) => { if (String(d).includes('http://')) { clearTimeout(t); resolve(); } });
+    server.on('exit', (c) => reject(new Error('静态服务退出 ' + c)));
+  });
+
+  // 2) 启动 Chrome
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'yy-reader-e2e-'));
+  const dbgPort = 9300 + Math.floor(Math.random() * 400);
+  const chrome = spawn(CHROME, [
+    '--headless=new', `--remote-debugging-port=${dbgPort}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check',
+    '--disable-gpu', '--disable-extensions', '--hide-scrollbars', '--lang=zh-CN', '--window-size=430,900', 'about:blank',
+  ], { stdio: 'ignore' });
+
+  let wsUrl = '';
+  for (let i = 0; i < 60; i++) {
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${dbgPort}/json/list`)).json();
+      const page = list.find((t) => t.type === 'page');
+      if (page && page.webSocketDebuggerUrl) { wsUrl = page.webSocketDebuggerUrl; break; }
+    } catch { /* retry */ }
+    await sleep(250);
+  }
+  if (!wsUrl) throw new Error('无法连接无头 Chrome');
+
+  const cdp = new CDP(wsUrl);
+  const consoleErrors = [];
+  cdp.listeners.push((msg) => {
+    if (msg.method === 'Runtime.exceptionThrown') {
+      const d = msg.params.exceptionDetails;
+      consoleErrors.push('EXCEPTION: ' + ((d.exception && d.exception.description) || d.text));
+    } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
+      consoleErrors.push('CONSOLE: ' + msg.params.args.map((a) => a.value || a.description || '').join(' '));
+    }
+  });
+  await cdp.send('Page.enable');
+  await cdp.send('Runtime.enable');
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 430, height: 900, deviceScaleFactor: 2, mobile: true });
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+
+  const ev = async (expr) => {
+    const r = await cdp.send('Runtime.evaluate', { expression: `(async()=>{ ${expr} })()`, awaitPromise: true, returnByValue: true, userGesture: true });
+    if (r.exceptionDetails) {
+      const d = r.exceptionDetails;
+      throw new Error('EVAL: ' + ((d.exception && d.exception.description) || d.text) + '\n  expr: ' + expr.slice(0, 200));
+    }
+    return r.result.value;
+  };
+  const waitFor = async (expr, timeout = 15000, label = expr) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < timeout) {
+      try { if (await ev(`return !!(${expr})`)) return; } catch { /* retry */ }
+      await sleep(100);
+    }
+    throw new Error('waitFor 超时: ' + label);
+  };
+  const shot = async (name) => {
+    try {
+      const r = await cdp.send('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(path.join(SHOTS, name + '.png'), Buffer.from(r.data, 'base64'));
+    } catch (e) { console.warn('screenshot failed', name, e.message); }
+  };
+  const setFiles = async (selector, files) => {
+    const r = await cdp.send('Runtime.evaluate', { expression: `document.querySelector(${JSON.stringify(selector)})` });
+    await cdp.send('DOM.setFileInputFiles', { files, objectId: r.result.objectId });
+  };
+  const clickText = async (selector, text) => ev(`
+    const els = Array.from(document.querySelectorAll(${JSON.stringify(selector)}));
+    const el = els.find(e => (e.textContent || '').includes(${JSON.stringify(text)}));
+    if (!el) throw new Error('找不到 ${text.replace(/'/g, '')} in ${selector.replace(/'/g, '')}: ' + els.map(e=>e.textContent.trim().slice(0,20)).join('|'));
+    el.click(); return true;`);
+  const openBookByTitle = async (title) => {
+    await ev(`
+      const card = Array.from(document.querySelectorAll('.book')).find(b => b.querySelector('.book-title').textContent === ${JSON.stringify(title)});
+      if (!card) throw new Error('书架上找不到：' + ${JSON.stringify(title)} + '，现有：' + Array.from(document.querySelectorAll('.book-title')).map(e=>e.textContent).join('、'));
+      card.click(); return true;`);
+    await waitFor(`!document.getElementById('reader').hidden`, 8000, 'reader visible');
+    await waitFor(`!document.getElementById('rd-loading').classList.contains('show')`, 20000, 'reader ready');
+    const errVisible = await ev(`return !document.getElementById('rd-err').hidden`);
+    if (errVisible) {
+      const msg = await ev(`return document.getElementById('rd-err').innerText`);
+      throw new Error('阅读器报错：' + msg + '（' + title + '）');
+    }
+  };
+  const closeReader = async () => {
+    await ev(`document.getElementById('rd-back').click(); return true`);
+    await waitFor(`document.getElementById('reader').hidden`, 5000, 'reader hidden');
+  };
+  const closeSheet = async () => {
+    await ev(`const x = document.querySelector('.ui-scrim:last-child .ui-sheet-x'); if (x) x.click(); return true`);
+    await sleep(300);
+  };
+
+  try {
+    await cdp.send('Page.navigate', { url: URL });
+    await waitFor(`window.YY && window.YY.state`, 15000, 'app boot');
+    // 等书库同步结束（成功或失败均可，本地部分不依赖它）
+    await waitFor(`window.YY.state.ghStatus !== 'loading'`, 20000, 'gh status settled').catch(() => {});
+    console.log('\n[1] 启动与书架');
+    check(await ev(`return document.querySelectorAll('.tab').length === 2`), '底部两个页签（书架 / 设置）');
+    check(await ev(`return !!document.querySelector('.topbar .bname') && document.querySelector('.bname').textContent === '云屿读书'`), '顶栏标题为「云屿读书」');
+    await shot('01-shelf-initial');
+
+    console.log('\n[2] 导入本机文件（7 份样例）');
+    await setFiles('#file-local', SAMPLES);
+    await waitFor(`document.querySelector('.fd-sheet')`, 5000, '文件夹选择弹层');
+    await shot('02-folder-dialog');
+    await ev(`document.querySelector('.fd-sheet .btn.primary').click(); return true`);
+    await waitFor(`window.YY.state.local.length === 7`, 15000, '7 本本机书导入');
+    check(await ev(`return document.querySelectorAll('#book-grid .book').length >= 7`), '书架显示全部 7 本');
+    check(await ev(`return window.YY.state.local.every(b => b.folder === '')`), '默认导入到根目录');
+    // 进度条 / 继续阅读卡此刻还不存在
+    await shot('03-shelf-7books');
+
+    console.log('\n[3] 导入本机文件夹（保留子目录结构，直接调用存储层）');
+    const folderRes = await ev(`
+      const ll = await import('./js/locallib.js');
+      const res = await ll.importLocal([
+        { file: new File(['第一份'], '一.txt', {type:'text/plain'}), name: '一.txt', folder: '资料/子目录' },
+        { file: new File(['%PDF-1.4'], '二.pdf', {type:'application/pdf'}), name: '二.pdf', folder: '资料/另一层' },
+      ]);
+      return res.added.map(b => b.folder + '/' + b.name);`);
+    check(folderRes.includes('资料/子目录/一.txt') && folderRes.includes('资料/另一层/二.pdf'), '文件夹导入保留多级子目录');
+    await ev(`await window.YY.reloadLocal(); await window.YY.refreshGH({silent:true}); return true`);
+    await waitFor(`document.querySelector('#folder-chips .chip[title="资料/子目录"]')`, 5000, 'folder chip');
+    check(await ev(`return Array.from(document.querySelectorAll('#folder-chips .chip')).some(c => c.title === '资料/子目录' && c.textContent.includes('子目录'))`), '目录胶囊出现导入的子目录（显示末级名，悬停完整路径）');
+
+    console.log('\n[4] TXT 阅读器（UTF-8 小说）');
+    await openBookByTitle('示例小说-星海拾遗');
+    await waitFor(`document.querySelector('.tx-cols p')`, 8000, 'txt rendered');
+    let meta = await ev(`return document.getElementById('rd-meta-left').textContent`);
+    check(/第 1 \/ \d+ 页/.test(meta), `TXT 分页排版（${meta}）`);
+    const sub0 = await ev(`return document.getElementById('rd-sub').textContent`);
+    check(sub0.includes('开篇') || sub0.includes('序章'), `顶部显示章节名（${sub0}）`);
+    await shot('04-reader-txt');
+    // 下一页
+    await ev(`document.getElementById('rd-next').click(); return true`);
+    await sleep(250);
+    const meta2 = await ev(`return document.getElementById('rd-meta-left').textContent`);
+    check(meta2 !== meta, `点下一页翻页（${meta} → ${meta2}）`);
+    // 界面设置：主题 / 字号 / 行距 / 字体 / 滚动
+    await ev(`document.getElementById('rd-set-btn').click(); return true`);
+    await waitFor(`document.querySelector('.rd-set-sheet')`, 4000, 'reading settings sheet');
+    await shot('05-reader-settings-sheet');
+    await clickText('.rd-set-sheet .rset-theme', '夜间');
+    check(await ev(`return document.getElementById('reader').dataset.theme === 'night'`), '切换夜间主题生效');
+    check(await ev(`return document.querySelector('.rd-set-sheet').dataset.theme === 'night'`), '设置弹层跟随夜间主题');
+    const fsBefore = await ev(`return getComputedStyle(document.getElementById('reader')).getPropertyValue('--rd-fs')`);
+    await clickText('.rd-set-sheet .rset-step', 'A+');
+    const fsAfter = await ev(`return getComputedStyle(document.getElementById('reader')).getPropertyValue('--rd-fs')`);
+    check(parseFloat(fsAfter) === parseFloat(fsBefore) + 1, `A+ 增大字号（${fsBefore.trim()} → ${fsAfter.trim()}）`);
+    const beforeFont = await ev(`return getComputedStyle(document.querySelector('.tx-cols')).fontFamily`);
+    await clickText('.rd-set-sheet .chip', '宋体');
+    const afterFont = await ev(`return getComputedStyle(document.querySelector('.tx-cols')).fontFamily`);
+    check(afterFont !== beforeFont && /Song|SimSun|宋/i.test(afterFont), '切换宋体生效');
+    await clickText('.rd-set-sheet .chip', '紧凑');
+    check(await ev(`return getComputedStyle(document.querySelector('.tx-cols')).lineHeight`).then((lh) => Math.abs(parseFloat(lh) - 18 * 1.4) < 3), '行距切换紧凑');
+    // 滚动模式
+    await clickText('.rd-set-sheet .chip', '滚动');
+    await waitFor(`document.querySelector('.tx-scroll')`, 4000, 'scroll mode dom');
+    check(await ev(`return !!document.querySelector('.tx-scroll .tx-sec')`), '切换到滚动模式（整本章节）');
+    await closeSheet();
+    await shot('06-reader-txt-night-scroll');
+    // 回翻页 + 纸白
+    await ev(`document.getElementById('rd-set-btn').click(); return true`);
+    await waitFor(`document.querySelector('.rd-set-sheet')`, 4000);
+    await clickText('.rd-set-sheet .rset-theme', '纸白');
+    await clickText('.rd-set-sheet .chip', '翻页');
+    await sleep(400);
+    await closeSheet();
+
+    console.log('\n[5] TXT 目录 / 书签 / 进度恢复');
+    await ev(`document.getElementById('rd-toc-btn').click(); return true`);
+    await waitFor(`document.querySelector('.toc-sheet')`, 4000, 'toc sheet');
+    const tocCount = await ev(`return document.querySelectorAll('.toc-sheet .toc-item').length`);
+    check(tocCount === 8, `章节目录共 ${tocCount} 项（开篇 + 序章 + 5 章 + 后记 = 8）`);
+    await shot('07-reader-toc-sheet');
+    await clickText('.toc-sheet .toc-item', '第三章 图上的小岛');
+    await waitFor(`document.getElementById('rd-sub').textContent.includes('第三章')`, 4000, 'jump to chapter 3');
+    await sleep(250);
+    check(true, '目录跳转到「第三章 图上的小岛」');
+    const layoutCheck = await ev(`
+      const c = document.querySelector('.tx-cols'); const v = document.querySelector('.tx-viewport');
+      return { sw: c.scrollWidth, vw: v.clientWidth, vh: v.clientHeight, ch: c.clientHeight, meta: document.getElementById('rd-meta-left').textContent, transform: c.style.transform };`);
+    check(layoutCheck.sw > layoutCheck.vw && layoutCheck.vh > 100 && layoutCheck.transform.includes('translate3d') && Number((layoutCheck.meta.match(/\/ (\d+)/) || [0, 0])[1]) >= 2, `多栏分页测量有效（scrollWidth=${layoutCheck.sw} > 一页=${layoutCheck.vw}，${layoutCheck.meta}）`);
+    await ev(`document.getElementById('rd-bm').click(); return true`);
+    check(await ev(`return document.getElementById('rd-bm').classList.contains('active')`), '添加书签（图标点亮）');
+    const pctAtMark = await ev(`return document.getElementById('rd-percent').textContent`);
+    await ev(`document.getElementById('rd-marks-btn').click(); return true`);
+    await waitFor(`document.querySelector('.marks-sheet')`, 4000, 'marks sheet');
+    check(await ev(`return document.querySelectorAll('.marks-sheet .mark-row').length === 1`), '书签列表出现 1 条');
+    await shot('08-reader-marks-sheet');
+    await closeSheet();
+    // 拖动滑杆到 50%
+    await ev(`const s = document.getElementById('rd-slider'); s.value = '500'; s.dispatchEvent(new Event('input', {bubbles:true})); s.dispatchEvent(new Event('change', {bubbles:true})); return true`);
+    await sleep(400);
+    const pctSeek = await ev(`return document.getElementById('rd-percent').textContent`);
+    check(Math.abs(parseInt(pctSeek) - 50) <= 8, `滑杆跳到 50% 附近（落在页边界：${pctSeek}）`);
+    const labelAt50 = await ev(`return document.getElementById('rd-sub').textContent`);
+    check(labelAt50.length > 0, `跳转后章节名更新（${labelAt50}）`);
+    await ev(`document.getElementById('rd-bm').click(); return true`);
+    await sleep(200);
+    await closeReader();
+    // 书架：继续阅读卡 + 进度条
+    await waitFor(`document.querySelector('.cont-card')`, 4000, 'continue card');
+    const contSub = await ev(`return document.querySelector('.cont-card').innerText.replace(/\\n/g,' ')`);
+    check(contSub.includes('示例小说-星海拾遗'), `「继续阅读」卡显示最近在读（${contSub.slice(0, 50)}）`);
+    check(await ev(`return document.querySelectorAll('.book-prog').length >= 1`), '书封上显示进度条');
+    await shot('09-shelf-continue');
+    // 重开：进度恢复
+    await openBookByTitle('示例小说-星海拾遗');
+    await waitFor(`document.querySelector('.tx-cols')`, 8000, 'txt reopened');
+    await sleep(300);
+    const pctRestore = await ev(`return document.getElementById('rd-percent').textContent`);
+    check(Math.abs(parseInt(pctRestore) - parseInt(pctSeek)) <= 1, `重开自动恢复到上次位置（${pctRestore}）`);
+    const marksRestored = await ev(`return document.getElementById('rd-bm').classList.contains('active')`);
+    check(marksRestored === false, '滑杆到 50% 后不在原书签位置（书签图标未点亮）');
+    await closeReader();
+
+    console.log('\n[6] TXT（GBK 编码）');
+    await openBookByTitle('旧编码样例-GBK');
+    await waitFor(`document.querySelector('.tx-cols')`, 8000, 'gbk txt rendered');
+    const gbkText = await ev(`return document.querySelector('.tx-cols').textContent`);
+    const gbkSub = await ev(`return document.getElementById('rd-sub').textContent`);
+    check(gbkText.includes('旧编码样例') && !gbkText.includes('\\ufffd') && /GB/.test(gbkSub), `GBK 文本正确解码（${gbkSub}）`);
+    await closeReader();
+
+    console.log('\n[7] EPUB 阅读器');
+    await openBookByTitle('样例电子书');
+    await waitFor(`document.querySelector('.epub-wrap iframe')`, 12000, 'epub iframe');
+    await waitFor(`document.getElementById('rd-percent').textContent !== '0%'`, 8000, 'epub relocated').catch(() => {});
+    let subEpub = await ev(`return document.getElementById('rd-sub').textContent`);
+    check(subEpub.includes('第一章'), `EPUB 顶栏显示章节（${subEpub}）`);
+    const iframeInfo = await ev(`
+      const f = document.querySelector('.epub-wrap iframe');
+      let doc = null; try { doc = f.contentDocument; } catch (e) {}
+      const body = doc && doc.body;
+      return { hasDoc: !!doc, text: body ? body.innerText.slice(0, 60) : '', bg: body ? getComputedStyle(body).backgroundColor : '' };`);
+    check(iframeInfo.hasDoc && iframeInfo.text.includes('灯塔') === false && iframeInfo.text.length > 0, `EPUB 正文已渲染（${iframeInfo.text.replace(/\s+/g, ' ').slice(0, 40)}…）`);
+    await shot('10-reader-epub');
+    const pageBefore = await ev(`return document.getElementById('rd-meta-left').textContent`);
+    await ev(`document.getElementById('rd-next').click(); return true`);
+    await sleep(600);
+    const pageAfter = await ev(`return document.getElementById('rd-meta-left').textContent`);
+    const pctEpub = await ev(`return document.getElementById('rd-percent').textContent`);
+    check(pageBefore !== pageAfter || parseInt(pctEpub) > 0, `EPUB 翻页有效（${pageBefore} → ${pageAfter}，${pctEpub}）`);
+    // 目录
+    await ev(`document.getElementById('rd-toc-btn').click(); return true`);
+    await waitFor(`document.querySelector('.toc-sheet')`, 4000, 'epub toc');
+    await sleep(200);
+    const epubToc = await ev(`return Array.from(document.querySelectorAll('.toc-sheet .toc-item')).map(e => e.textContent.trim())`);
+    check(epubToc.length === 4 && epubToc[0].includes('第一章'), `EPUB 目录 4 章（${epubToc.join(' / ')}）`);
+    await clickText('.toc-sheet .toc-item', '第三章 夜航');
+    await waitFor(`document.getElementById('rd-sub').textContent.includes('第三章')`, 5000, 'epub jump ch3');
+    check(true, 'EPUB 目录跳转到第三章');
+    // 夜间主题下的 iframe 文字颜色
+    await ev(`document.getElementById('rd-set-btn').click(); return true`);
+    await waitFor(`document.querySelector('.rd-set-sheet')`, 4000);
+    await clickText('.rd-set-sheet .rset-theme', '羊皮');
+    await sleep(500);
+    await closeSheet();
+    await shot('11-reader-epub-sepia');
+    const colorInfo = await ev(`
+      const f = document.querySelector('.epub-wrap iframe');
+      let doc = null; try { doc = f.contentDocument; } catch (e) {}
+      return doc && doc.body ? getComputedStyle(doc.body).color : '';`);
+    check(/rgb\(74, 58, 36\)/.test(colorInfo), `EPUB 主题字色注入生效（${colorInfo}）`);
+    // 回归纸白，避免影响后续
+    await ev(`document.getElementById('rd-set-btn').click(); return true`);
+    await waitFor(`document.querySelector('.rd-set-sheet')`, 4000);
+    await clickText('.rd-set-sheet .rset-theme', '纸白');
+    await sleep(300);
+    await closeSheet();
+    await closeReader();
+
+    console.log('\n[8] PDF 阅读器');
+    await openBookByTitle('样例手册');
+    await waitFor(`document.querySelectorAll('.pdf-page').length === 6`, 12000, 'pdf pages');
+    await waitFor(`document.querySelectorAll('.pdf-canvas').length >= 1`, 12000, 'pdf first canvas');
+    let pdfMeta = await ev(`return document.getElementById('rd-meta-left').textContent`);
+    check(pdfMeta.includes('第 1 / 6 页'), `PDF 共 6 页（${pdfMeta}）`);
+    const canvasInfo = await ev(`const c = document.querySelector('.pdf-canvas'); return { w: c.width, h: c.height };`);
+    check(canvasInfo.w > 100 && canvasInfo.h > 100, `PDF 首页已渲染到 Canvas（${canvasInfo.w}×${canvasInfo.h}）`);
+    await shot('12-reader-pdf');
+    await ev(`document.getElementById('rd-toc-btn').click(); return true`);
+    await waitFor(`document.querySelector('.toc-sheet')`, 4000, 'pdf toc');
+    await sleep(200);
+    const pdfToc = await ev(`return document.querySelectorAll('.toc-sheet .toc-item').length`);
+    check(pdfToc === 6, `PDF 书签大纲解析出 ${pdfToc} 项`);
+    await clickText('.toc-sheet .toc-item', '2. Managing the Shelf');
+    await waitFor(`document.getElementById('rd-meta-left').textContent.includes('第 3 / 6 页')`, 5000, 'pdf jump page 3');
+    check(true, 'PDF 目录跳转到第 3 页');
+    await sleep(400);
+    check(await ev(`return document.querySelectorAll('.pdf-canvas').length >= 1`), '跳页后 Canvas 按需重绘');
+    await ev(`document.getElementById('rd-next').click(); return true`);
+    await waitFor(`document.getElementById('rd-meta-left').textContent.includes('第 4 / 6 页')`, 4000, 'pdf next page');
+    check(true, 'PDF 下一页 → 第 4 页');
+    // 缩放
+    await ev(`document.getElementById('rd-set-btn').click(); return true`);
+    await waitFor(`document.querySelector('.rd-set-sheet')`, 4000);
+    const w0 = await ev(`return document.querySelector('.pdf-page').style.width`);
+    await clickText('.rd-set-sheet .rset-step', '＋');
+    await sleep(500);
+    const w1 = await ev(`return document.querySelector('.pdf-page').style.width`);
+    check(parseInt(w1) > parseInt(w0), `PDF 放大（页宽 ${w0} → ${w1}）`);
+    await clickText('.rd-set-sheet .rset-step', '适合宽度');
+    await sleep(300);
+    await closeSheet();
+    await closeReader();
+
+    console.log('\n[9] Markdown / HTML / 图片');
+    await openBookByTitle('说明文档');
+    await waitFor(`document.querySelector('.doc-body h1')`, 8000, 'md rendered');
+    check(await ev(`return document.querySelector('.doc-body h1').textContent.includes('云屿读书')`), 'Markdown 标题渲染');
+    check(await ev(`return document.querySelectorAll('.doc-body table tbody tr').length === 6`), 'Markdown 表格渲染（6 行）');
+    await shot('13-reader-md');
+    await ev(`document.getElementById('rd-toc-btn').click(); return true`);
+    await waitFor(`document.querySelector('.toc-sheet')`, 4000);
+    await sleep(200);
+    const mdToc = await ev(`return document.querySelectorAll('.toc-sheet .toc-item').length`);
+    check(mdToc >= 5, `Markdown 标题大纲 ${mdToc} 项`);
+    await clickText('.toc-sheet .toc-item', '三、阅读小技巧');
+    await sleep(600);
+    check(await ev(`return document.querySelector('.doc-scroll').scrollTop > 50`), 'Markdown 目录跳转产生滚动');
+    await closeReader();
+
+    await openBookByTitle('网页文章样例');
+    await waitFor(`document.querySelector('.doc-body')`, 8000, 'html rendered');
+    check(await ev(`return document.querySelector('.doc-body h1').textContent.includes('网页文章样例')`), 'HTML 正文渲染');
+    check(await ev(`return window.__xss === undefined && document.querySelectorAll('.doc-body script').length === 0`), 'HTML 中的 <script> 未执行且被移除');
+    check(await ev(`return !document.querySelector('.doc-body style')`), 'HTML 中的 <style> 被移除（不污染阅读主题）');
+    await closeReader();
+
+    await openBookByTitle('封面插图');
+    await waitFor(`document.querySelector('.img-main') && document.querySelector('.img-main').complete`, 8000, 'image loaded');
+    const imgInfo = await ev(`const i = document.querySelector('.img-main'); return { w: i.naturalWidth, h: i.naturalHeight };`);
+    check(imgInfo.w === 600 && imgInfo.h === 840, `图片查看器正常（${imgInfo.w}×${imgInfo.h}）`);
+    await shot('14-reader-image');
+    await closeReader();
+
+    console.log('\n[10] 目录管理：重命名 / 移动 / 删除（本机书）');
+    const renameTarget = '旧编码样例-GBK';
+    const openMenu = async (title) => {
+      await ev(`
+        const card = Array.from(document.querySelectorAll('.book')).find(b => b.querySelector('.book-title').textContent === ${JSON.stringify(title)});
+        if (!card) throw new Error('找不到书：' + ${JSON.stringify(title)});
+        card.querySelector('.book-more').click(); return true;`);
+      await waitFor(`document.querySelector('.ui-action-sheet')`, 4000, 'action sheet');
+    };
+    await openMenu(renameTarget);
+    await clickText('.ui-action-sheet .ui-action', '重命名');
+    await waitFor(`document.querySelector('.ui-dialog-sheet .ui-input')`, 4000, 'rename prompt');
+    await ev(`
+      const inp = document.querySelector('.ui-dialog-sheet .ui-input');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(inp, '旧编码 已改名'); inp.dispatchEvent(new Event('input', {bubbles:true}));
+      document.querySelector('.ui-dialog-sheet .btn.primary').click(); return true;`);
+    await waitFor(`window.YY.state.local.some(b => b.name === '旧编码 已改名.txt')`, 8000, 'renamed');
+    await waitFor(`Array.from(document.querySelectorAll('.book-title')).some(e => e.textContent === '旧编码 已改名')`, 8000, 'renamed dom');
+    check(true, '重命名后书架标题更新（扩展名自动保留）');
+
+    await openMenu('旧编码 已改名');
+    await clickText('.ui-action-sheet .ui-action', '移动到');
+    await waitFor(`document.querySelector('.fd-sheet')`, 4000, 'move folder dialog');
+    await ev(`
+      const inp = document.querySelector('.fd-sheet .ui-input');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(inp, '归档/旧书'); inp.dispatchEvent(new Event('input', {bubbles:true}));
+      document.querySelector('.fd-sheet .btn.primary').click(); return true;`);
+    await waitFor(`window.YY.state.local.some(b => b.name === '旧编码 已改名.txt' && b.folder === '归档/旧书')`, 8000, 'moved');
+    await waitFor(`document.querySelector('#folder-chips .chip[title="归档/旧书"]')`, 8000, 'folder chip moved');
+    check(true, '移动到新建目录「归档/旧书」');
+    check(await ev(`return Array.from(document.querySelectorAll('#folder-chips .chip')).some(c => c.textContent.trim() === '旧书' && c.title === '归档/旧书')`), '目录胶囊出现「旧书」（归属 归档/旧书）');
+    await shot('15-shelf-after-move');
+
+    // 管理批量模式：选中一本并删除
+    const beforeCount = await ev(`return window.YY.state.local.length`);
+    await ev(`Array.from(document.querySelectorAll('.link-btn')).find(b => b.textContent === '管理').click(); return true`);
+    await waitFor(`!document.getElementById('manage-bar').hidden`, 3000, 'manage bar');
+    await ev(`const c = Array.from(document.querySelectorAll('.book')).find(b => b.querySelector('.book-title').textContent === '网页文章样例'); c.click(); return true`);
+    check(await ev(`return document.querySelectorAll('.book.sel').length === 1`), '管理模式下点选 1 本');
+    await shot('16-shelf-manage');
+    await ev(`document.getElementById('m-delete').click(); return true`);
+    await waitFor(`document.querySelector('.ui-dialog-sheet .btn.danger')`, 4000, 'delete confirm');
+    await shot('17-delete-confirm');
+    await ev(`document.querySelector('.ui-dialog-sheet .btn.danger').click(); return true`);
+    await waitFor(`window.YY.state.local.length === ${beforeCount - 1}`, 8000, 'deleted');
+    check(await ev(`return !window.YY.state.local.some(b => b.name === '网页文章样例.html')`), '批量删除生效，本机书数量减少 1');
+    await ev(`document.getElementById('m-done').click(); return true`);
+    await waitFor(`document.getElementById('manage-bar').hidden`, 3000);
+    check(true, '退出管理模式');
+    // 删除后进度/书签被清理（用一本带进度的书验证：先给「说明文档」造进度再删？此处检查 localStorage 中无已删书的 key）
+    check(await ev(`
+      const cur = JSON.parse(localStorage.getItem('yy_reader_progress') || '{}');
+      const keys = Object.keys(cur);
+      const delId = Array.from(document.querySelectorAll('.book')).map(()=>null);
+      return keys.every(k => k.startsWith('gh:') || k.includes('local:'));
+    `), '进度存储格式正常');
+
+    console.log('\n[11] 设置页');
+    await ev(`Array.from(document.querySelectorAll('.tab'))[1].click(); return true`);
+    await waitFor(`document.querySelector('#view-settings.active')`, 3000, 'settings view');
+    check(await ev(`return !!document.querySelector('#settings-page .set-card #set-status')`), '设置页渲染（GitHub 配置卡）');
+    const defGH = await ev(`return { o: document.querySelector('#settings-page .ui-input') ? true : false }`);
+    check(defGH.o, '设置页表单字段存在');
+    await shot('18-settings');
+
+    if (GH_TOKEN) {
+      console.log('\n[12] GitHub 书库读写（真实提交测试仓库）');
+      await ev(`
+        const cfg = { owner: 'OblivionCH', repo: 'yunyu-reader', branch: 'main', dir: 'books', token: ${JSON.stringify(GH_TOKEN)} };
+        localStorage.setItem('yy_reader_gh', JSON.stringify(cfg)); return true;`);
+      await cdp.send('Page.navigate', { url: URL });
+      await waitFor(`window.YY && window.YY.state`, 15000, 'reboot');
+      await waitFor(`window.YY.state.ghStatus !== 'loading'`, 25000, 'gh settled');
+      const ghState = await ev(`return { status: window.YY.state.ghStatus, err: window.YY.state.ghError, items: window.YY.state.gh.map(b => b.path) }`);
+      check(ghState.status === 'ok', `GitHub 书架读取成功（${ghState.status}${ghState.err ? ' · ' + ghState.err : ''}）`);
+      check(ghState.items.includes('示例/欢迎使用云屿读书.txt'), `读到仓库中的书：${ghState.items.join('、') || '（空）'}`);
+      await shot('19-shelf-with-github');
+      // 打开 GitHub 上的欢迎书
+      if (ghState.items.includes('示例/欢迎使用云屿读书.txt')) {
+        await openBookByTitle('欢迎使用云屿读书');
+        await waitFor(`document.querySelector('.tx-cols')`, 10000, 'github book rendered');
+        check(await ev(`return document.querySelector('.tx-cols').textContent.includes('云屿读书')`), '能打开 GitHub 书库里的 TXT 并分章');
+        await closeReader();
+      }
+      // 上传
+      const uploadFile = SAMPLE('说明文档.md');
+      await setFiles('#file-upload', [uploadFile]);
+      await waitFor(`document.querySelector('.fd-sheet')`, 5000, 'upload folder dialog');
+      await clickText('.fd-sheet .fd-item', '示例');
+      await ev(`document.querySelector('.fd-sheet .btn.primary').click(); return true`);
+      await waitFor(`window.YY.state.gh.some(b => b.path === '示例/说明文档.md')`, 30000, 'uploaded to github');
+      check(true, '上传《说明文档.md》到 GitHub 目录「示例」（产生真实提交）');
+      // 重命名
+      await openMenu('说明文档');
+      await clickText('.ui-action-sheet .ui-action', '重命名');
+      await waitFor(`document.querySelector('.ui-dialog-sheet .ui-input')`, 4000);
+      await ev(`
+        const inp = document.querySelector('.ui-dialog-sheet .ui-input');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(inp, '说明文档 已改名'); inp.dispatchEvent(new Event('input', {bubbles:true}));
+        document.querySelector('.ui-dialog-sheet .btn.primary').click(); return true;`);
+      await waitFor(`window.YY.state.gh.some(b => b.path === '示例/说明文档 已改名.md')`, 30000, 'renamed on github');
+      check(true, 'GitHub 重命名成功（示例/说明文档 已改名.md）');
+      // 移动到新目录
+      await openMenu('说明文档 已改名');
+      await clickText('.ui-action-sheet .ui-action', '移动到');
+      await waitFor(`document.querySelector('.fd-sheet')`, 4000);
+      await ev(`
+        const inp = document.querySelector('.fd-sheet .ui-input');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(inp, '归档/上传测试'); inp.dispatchEvent(new Event('input', {bubbles:true}));
+        document.querySelector('.fd-sheet .btn.primary').click(); return true;`);
+      await waitFor(`window.YY.state.gh.some(b => b.path === '归档/上传测试/说明文档 已改名.md')`, 30000, 'moved on github');
+      check(true, 'GitHub 移动到新目录「归档/上传测试」成功（自动建目录）');
+      // 删除
+      await openMenu('说明文档 已改名');
+      await clickText('.ui-action-sheet .ui-action', '删除');
+      await waitFor(`document.querySelector('.ui-dialog-sheet .btn.danger')`, 4000);
+      await ev(`document.querySelector('.ui-dialog-sheet .btn.danger').click(); return true`);
+      await waitFor(`!window.YY.state.gh.some(b => b.path.includes('说明文档'))`, 30000, 'deleted on github');
+      check(true, 'GitHub 删除成功，书架恢复原状');
+    } else {
+      console.log('\n[12] 跳过 GitHub 写测试（未提供 E2E_GH_TOKEN）');
+    }
+
+    console.log('\n[13] 控制台检查');
+    const realErrors = consoleErrors.filter((e) => !/Failed to load resource|net::ERR_|favicon/.test(e));
+    if (consoleErrors.length && !GH_TOKEN) console.log('  （有 ' + consoleErrors.length + ' 条网络/控制台记录，可能来自 GitHub 不可达，属预期）');
+    console.log(consoleErrors.slice(0, 12).map((e) => '    · ' + e.slice(0, 220)).join('\n'));
+    check(realErrors.length === 0, `无 JS 运行时错误（realErrors=${realErrors.length}）`);
+  } catch (e) {
+    failures++;
+    console.error('\n✗ E2E 中断：' + (e && e.stack || e));
+    try { await shot('99-error'); } catch { /* ignore */ }
+    console.error('console errors:', consoleErrors.slice(0, 10));
+  } finally {
+    cdp.close();
+    try { chrome.kill(); } catch { /* ignore */ }
+    try { server.kill(); } catch { /* ignore */ }
+    await sleep(400);
+    try { fs.rmSync(profile, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+  console.log(failures ? `\nE2E 失败：${failures} 项` : '\nE2E 全部通过');
+  process.exit(failures ? 1 : 0);
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });

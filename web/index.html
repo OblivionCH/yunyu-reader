@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#3d6e8f">
+<meta name="description" content="云屿读书：书库在 GitHub、书本不进安装包的个人电子书与文档阅读器">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="云屿读书">
+<meta name="mobile-web-app-capable" content="yes">
+<title>云屿读书</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="css/app.css">
+<link rel="stylesheet" href="css/reader.css">
+</head>
+<body>
+
+<div class="app" id="app">
+
+  <!-- ============ 书架 ============ -->
+  <section class="view active" id="view-shelf" aria-label="书架">
+    <header class="topbar">
+      <div class="brand">
+        <span class="bicon" id="brand-icon"></span>
+        <div class="btxt">
+          <div class="bname">云屿读书</div>
+          <div class="bsub" id="brand-sub">我的随身书架</div>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button class="icon-btn" id="btn-refresh" type="button" aria-label="刷新 GitHub 书库" title="刷新 GitHub 书库"></button>
+        <button class="icon-btn" id="btn-goto-settings" type="button" aria-label="设置" title="设置"></button>
+      </div>
+    </header>
+
+    <div class="page" id="shelf-page">
+      <div id="gh-banner"></div>
+      <div id="continue-card"></div>
+
+      <div class="shelf-tools">
+        <label class="search-box" for="search-input">
+          <span class="s-ic" id="search-ic"></span>
+          <input id="search-input" type="search" placeholder="搜索书名、文件名或目录" autocomplete="off" enterkeyhint="search" aria-label="搜索书籍">
+          <button id="search-clear" class="s-clear" type="button" aria-label="清空搜索" hidden></button>
+        </label>
+        <div class="chips-scroll" id="source-chips" role="tablist" aria-label="来源筛选"></div>
+        <div class="chips-scroll folders" id="folder-chips" aria-label="目录筛选"></div>
+      </div>
+
+      <div class="shelf-stat" id="shelf-stat"></div>
+
+      <div class="book-grid" id="book-grid"></div>
+      <div id="shelf-empty" hidden></div>
+      <div class="shelf-foot">书库目录：GitHub 仓库 books/ · 书本不进安装包</div>
+    </div>
+  </section>
+
+  <!-- ============ 设置 ============ -->
+  <section class="view" id="view-settings" aria-label="设置">
+    <header class="topbar">
+      <div class="brand">
+        <span class="bicon sm" id="settings-brand-icon"></span>
+        <div class="btxt">
+          <div class="bname">设置</div>
+          <div class="bsub">书库连接 · 阅读偏好 · 存储</div>
+        </div>
+      </div>
+    </header>
+    <div class="page" id="settings-page"></div>
+    <div class="shelf-foot">云屿读书 v0.1.0 · H5 预览版</div>
+  </section>
+
+  <!-- 底部页签 -->
+  <nav class="tabbar" id="tabbar" aria-label="主导航">
+    <button class="tab active" type="button" data-tab="shelf" aria-label="书架"></button>
+    <button class="tab" type="button" data-tab="settings" aria-label="设置"></button>
+  </nav>
+
+  <!-- 管理栏 -->
+  <div class="manage-bar" id="manage-bar" hidden>
+    <span class="m-count" id="manage-count">已选 0 本</span>
+    <div class="m-actions">
+      <button class="m-btn" id="m-select-all" type="button">全选</button>
+      <button class="m-btn" id="m-move" type="button">移动</button>
+      <button class="m-btn danger" id="m-delete" type="button">删除</button>
+      <button class="m-btn primary" id="m-done" type="button">完成</button>
+    </div>
+  </div>
+
+  <!-- 浮动添加按钮 -->
+  <button class="fab" id="fab-add" type="button" aria-label="添加书籍" title="添加书籍"></button>
+
+  <!-- 隐藏的文件选择器 -->
+  <input type="file" id="file-local" hidden multiple accept=".epub,.pdf,.txt,.md,.markdown,.html,.htm,.png,.jpg,.jpeg,.webp,.gif">
+  <input type="file" id="file-folder" hidden webkitdirectory directory multiple>
+  <input type="file" id="file-upload" hidden multiple>
+</div>
+
+<!-- ============ 阅读器（全屏覆盖层） ============ -->
+<div class="reader" id="reader" hidden aria-hidden="true" data-theme="paper" role="dialog" aria-modal="true" aria-label="阅读器">
+  <div class="rd-stage" id="rd-stage">
+    <div class="rd-host" id="rd-host"></div>
+    <div class="rd-loading" id="rd-loading">
+      <div class="spinner dark"></div>
+      <div class="rd-loading-text" id="rd-loading-text">正在打开…</div>
+    </div>
+    <div class="rd-err" id="rd-err" hidden></div>
+  </div>
+
+  <header class="rd-bar rd-top" id="rd-top">
+    <div class="rd-bar-in">
+      <button class="rd-btn" id="rd-back" type="button" aria-label="返回书架" title="返回书架"></button>
+      <div class="rd-titles">
+        <div class="rd-title" id="rd-title"></div>
+        <div class="rd-sub" id="rd-sub"></div>
+      </div>
+      <button class="rd-btn" id="rd-bm" type="button" aria-label="书签" aria-pressed="false"></button>
+    </div>
+  </header>
+
+  <footer class="rd-bar rd-bottom" id="rd-bottom">
+    <div class="rd-bar-in">
+      <div class="rd-row1">
+        <button class="rd-btn rd-nav" id="rd-prev" type="button" aria-label="上一页" title="上一页（←）"></button>
+        <div class="rd-mid">
+          <input class="rd-slider" id="rd-slider" type="range" min="0" max="1000" step="1" value="0" aria-label="阅读进度">
+          <div class="rd-meta"><span id="rd-meta-left"></span><span id="rd-percent">0%</span></div>
+        </div>
+        <button class="rd-btn rd-nav" id="rd-next" type="button" aria-label="下一页" title="下一页（→）"></button>
+      </div>
+      <div class="rd-row2">
+        <button class="rd-tool" id="rd-toc-btn" type="button" aria-label="目录"></button>
+        <button class="rd-tool" id="rd-marks-btn" type="button" aria-label="书签"></button>
+        <button class="rd-tool" id="rd-set-btn" type="button" aria-label="界面设置"></button>
+      </div>
+    </div>
+  </footer>
+</div>
+
+<script src="vendor/jszip.min.js"></script>
+<script src="vendor/epub.min.js"></script>
+<script src="vendor/pdf.min.js"></script>
+<script src="vendor/marked.min.js"></script>
+<script src="vendor/purify.min.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
