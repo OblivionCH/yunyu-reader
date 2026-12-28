@@ -1,7 +1,12 @@
 // 云屿读书 · EPUB 渲染器（epub.js 0.3.93）
 // 流程：ArrayBuffer → ePub → renderTo → 注册主题/字体 → display(cfi) → relocated 产出进度
-import { THEMES, fontOf } from '../store.js';
+import { THEMES, fontOf, isDesktopLayout } from '../store.js';
 import { clamp } from '../core.js';
+
+// 双栏（左右两页并排）：仅桌面版式 + 翻页模式 + 偏好双栏时生效
+function twoColsOn(prefs) {
+  return prefs.columns === 2 && prefs.flow !== 'scrolled' && isDesktopLayout();
+}
 
 function rgba(hex, a) {
   const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
@@ -166,7 +171,7 @@ export async function createEpub(ctx) {
       height: '100%',
       flow,
       manager: flow === 'scrolled' ? 'continuous' : 'default',
-      spread: 'none',
+      spread: twoColsOn(prefs) ? 'always' : 'none',
       allowScriptedContent: false,
     });
     rendition = r;
@@ -193,9 +198,10 @@ export async function createEpub(ctx) {
   return {
     async applyPrefs(np, nt) {
       const flowChanged = np.flow !== prefs.flow;
+      const colsChanged = twoColsOn(np) !== twoColsOn(prefs);
       prefs = np; theme = nt;
       if (!rendition) return;
-      if (flowChanged) {
+      if (flowChanged || colsChanged) {
         const cfi = (lastLoc && lastLoc.locator.cfi) || null;
         const old = rendition;
         rendition = null;

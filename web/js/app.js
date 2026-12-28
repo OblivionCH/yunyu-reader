@@ -5,7 +5,7 @@ import {
 } from './core.js';
 import { h, icon, brandMark } from './util.js';
 import {
-  getGH, setGH, normalizeGH, getPrefs, setPrefs, THEMES,
+  getGH, setGH, normalizeGH, getPrefs, setPrefs, THEMES, LAYOUTS, resolveLayout, DESKTOP_MIN_WIDTH,
   getProgress, recentProgress, removeProgress, removeAllMarks, migrateKey,
   getShelfCache, setShelfCache,
 } from './store.js';
@@ -14,7 +14,7 @@ import { listLocal, importLocal, updateLocal, deleteLocalMany } from './locallib
 import { actionSheet, confirmDialog, promptDialog, infoDialog, chooseFolderDialog, loadingOverlay, toast } from './ui.js';
 import { openBook } from './reader.js';
 
-const APP_VERSION = '0.1.0';
+const APP_VERSION = '0.1.1';
 const REPO_URL = 'https://github.com/OblivionCH/yunyu-reader';
 
 const state = {
@@ -38,6 +38,58 @@ let els = {};
 let ghPromise = null;
 let settingsStatus = null; // { kind: 'ok'|'warn'|'err'|'info', text }
 let setUi = {};
+let urlLayout = null; // 网址参数 ?layout= 的临时覆盖（不写入偏好）
+
+// ---------- 界面版式 ----------
+function layoutPref() { return urlLayout || getPrefs().layout; }
+
+function layoutName(id) { return (LAYOUTS.find((l) => l.id === id) || LAYOUTS[0]).name; }
+
+/** 按偏好 + 视口宽度决定生效版式，写到 <html data-layout="phone|desktop">，CSS 与阅读器都读它 */
+function applyLayout() {
+  const pref = layoutPref();
+  const eff = resolveLayout(pref);
+  const root = document.documentElement;
+  root.dataset.layout = eff;
+  root.dataset.layoutPref = pref;
+  updateLayoutUi();
+  try { document.dispatchEvent(new CustomEvent('yy:layout', { detail: { layout: eff, pref } })); } catch { /* ignore */ }
+  return eff;
+}
+
+function setLayoutPref(v) {
+  if (!LAYOUTS.some((l) => l.id === v)) return;
+  urlLayout = null;
+  setPrefs({ layout: v });
+  applyLayout();
+  const eff = document.documentElement.dataset.layout;
+  toast(`界面版式：${layoutName(v)}${v === 'auto' ? `（当前为${eff === 'desktop' ? '桌面' : '手机'}版式）` : ''}`);
+}
+
+function updateLayoutUi() {
+  const pref = layoutPref();
+  const eff = document.documentElement.dataset.layout || resolveLayout(pref);
+  if (els.sideLayout) {
+    const t = els.sideLayout.querySelector('#side-layout-text');
+    if (t) t.textContent = `版式：${layoutName(pref)}`;
+    els.sideLayout.title = `当前生效：${eff === 'desktop' ? '桌面版式' : '手机版式'}（点击切换）`;
+  }
+  if (setUi.layoutBtns) setUi.layoutBtns.forEach(([id, b]) => b.classList.toggle('active', id === pref));
+  if (setUi.layoutNow) {
+    setUi.layoutNow.textContent = `当前生效：${eff === 'desktop' ? '桌面版式' : '手机版式'}${urlLayout ? `（由网址参数 ?layout=${urlLayout} 指定，未写入偏好）` : ''}`;
+  }
+}
+
+async function openLayoutSheet() {
+  const pref = layoutPref();
+  const eff = document.documentElement.dataset.layout || resolveLayout(pref);
+  const choice = await actionSheet({
+    title: '界面版式',
+    subtitle: `当前生效：${eff === 'desktop' ? '桌面版式' : '手机版式'}（偏好：${layoutName(pref)}）`,
+    actions: LAYOUTS.map((l) => ({ label: l.name, icon: l.id === 'desktop' ? 'book' : l.id === 'phone' ? 'info' : 'sliders', value: l.id, hint: l.hint })),
+  });
+  if (choice && choice !== pref) setLayoutPref(choice);
+}
 
 // ---------- 数据映射 ----------
 function toBookFromGh(it) {
@@ -83,7 +135,8 @@ function cacheEls() {
   const ids = ['app', 'view-shelf', 'view-settings', 'btn-refresh', 'btn-goto-settings', 'brand-icon', 'brand-sub', 'gh-banner', 'continue-card',
     'source-chips', 'folder-chips', 'search-input', 'search-clear', 'search-ic', 'shelf-stat', 'book-grid', 'shelf-empty',
     'fab-add', 'manage-bar', 'm-select-all', 'm-move', 'm-delete', 'm-done', 'tabbar', 'settings-page',
-    'file-local', 'file-folder', 'file-upload', 'manage-count'];
+    'file-local', 'file-folder', 'file-upload', 'manage-count',
+    'side-nav', 'side-brand-icon', 'side-bsub', 'side-tab-shelf', 'side-tab-settings', 'side-sources', 'side-folders', 'side-refresh', 'side-layout'];
   for (const id of ids) els[id.replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = document.getElementById(id);
 }
 
@@ -91,6 +144,7 @@ function injectIcons() {
   els.brandIcon.innerHTML = brandMark(34);
   const sb = document.getElementById('settings-brand-icon');
   if (sb) sb.innerHTML = brandMark(30);
+  if (els.sideBrandIcon) els.sideBrandIcon.innerHTML = brandMark(34);
   els.btnRefresh.innerHTML = icon('refresh', 20);
   els.btnGotoSettings.innerHTML = icon('sliders', 20);
   els.searchIc.innerHTML = icon('search', 18);
@@ -99,6 +153,12 @@ function injectIcons() {
   const tabs = els.tabbar.querySelectorAll('.tab');
   tabs[0].innerHTML = icon('book', 21) + '<span>书架</span>';
   tabs[1].innerHTML = icon('sliders', 21) + '<span>设置</span>';
+  if (els.sideTabShelf) {
+    els.sideTabShelf.innerHTML = icon('book', 20) + '<span>书架</span><span class="side-n" id="side-n-shelf">0</span>';
+    els.sideTabSettings.innerHTML = icon('sliders', 20) + '<span>设置</span>';
+    els.sideRefresh.innerHTML = icon('refresh', 18) + '<span>刷新书库</span>';
+    els.sideLayout.innerHTML = icon('sliders', 18) + '<span id="side-layout-text">版式：自动</span>';
+  }
 }
 
 function wireEvents() {
@@ -106,6 +166,20 @@ function wireEvents() {
     const t = e.target.closest('.tab');
     if (t) switchTab(t.dataset.tab);
   });
+  if (els.sideNav) {
+    els.sideNav.addEventListener('click', (e) => {
+      const tab = e.target.closest('[data-tab]');
+      if (tab) { switchTab(tab.dataset.tab); return; }
+      if (e.target.closest('#side-refresh')) { if (state.ghStatus !== 'loading') refreshGH(); return; }
+      if (e.target.closest('#side-layout')) { openLayoutSheet(); return; }
+    });
+  }
+  // 自动版式：窗口跨过桌面断点时重算
+  try {
+    const mq = window.matchMedia(`(min-width: ${DESKTOP_MIN_WIDTH}px)`);
+    const onChange = () => { if (layoutPref() === 'auto') applyLayout(); };
+    if (mq.addEventListener) mq.addEventListener('change', onChange); else if (mq.addListener) mq.addListener(onChange);
+  } catch { /* ignore */ }
   els.btnGotoSettings.addEventListener('click', () => switchTab('settings'));
   els.btnRefresh.addEventListener('click', () => { if (state.ghStatus === 'loading') return; refreshGH(); });
   els.fabAdd.addEventListener('click', () => showAddSheet());
@@ -148,8 +222,14 @@ function wireEvents() {
 }
 
 async function boot() {
+  // 网址参数 ?layout=auto|phone|desktop：本次会话临时覆盖偏好（E2E / 截图 / 演示用），不写入 localStorage
+  try {
+    const q = new URLSearchParams(location.search).get('layout');
+    if (q && LAYOUTS.some((l) => l.id === q)) urlLayout = q;
+  } catch { /* ignore */ }
   cacheEls();
   injectIcons();
+  applyLayout();
   wireEvents();
   buildSettings();
   renderTabs();
@@ -168,7 +248,10 @@ async function boot() {
   refreshGH();
 
   // 调试 / 自动化测试入口
-  window.YY = { state, refreshGH, openBook, allBooks, filteredBooks, switchTab, reloadLocal, renderAll };
+  window.YY = {
+    state, refreshGH, openBook, allBooks, filteredBooks, switchTab, reloadLocal, renderAll,
+    applyLayout, setLayoutPref, layout: () => ({ pref: layoutPref(), effective: document.documentElement.dataset.layout }),
+  };
 }
 
 async function reloadLocal() {
@@ -231,14 +314,73 @@ function renderAll() {
   renderTabs();
 }
 
+function brandSubText() {
+  return state.tab === 'settings' ? '设置与书库连接' : (allBooks().length ? `${allBooks().length} 本书 · ${state.gh.length} 本在 GitHub` : '我的随身书架');
+}
+
 function renderTabs() {
   els.app.classList.toggle('tab-settings', state.tab === 'settings');
   els.app.classList.toggle('managing', state.managing && state.tab === 'shelf');
   els.viewShelf.classList.toggle('active', state.tab === 'shelf');
   els.viewSettings.classList.toggle('active', state.tab === 'settings');
   els.tabbar.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === state.tab));
-  const sub = state.tab === 'settings' ? '设置与书库连接' : (allBooks().length ? `${allBooks().length} 本书 · ${state.gh.length} 本在 GitHub` : '我的随身书架');
+  const sub = brandSubText();
   els.brandSub.textContent = sub;
+  if (els.sideBsub) els.sideBsub.textContent = sub;
+  renderSide();
+}
+
+// 桌面侧栏：导航 + 来源筛选 + 目录列表（与主区共用同一份 state）
+function renderSide() {
+  if (!els.sideNav) return;
+  els.sideTabShelf.classList.toggle('active', state.tab === 'shelf');
+  els.sideTabSettings.classList.toggle('active', state.tab === 'settings');
+  const n = els.sideTabShelf.querySelector('.side-n');
+  if (n) n.textContent = String(allBooks().length);
+
+  // 来源
+  els.sideSources.innerHTML = '';
+  const srcDefs = [['all', '全部', allBooks().length], ['github', 'GitHub 书库', state.gh.length], ['local', '本机书架', state.local.length]];
+  srcDefs.forEach(([id, label, count]) => {
+    els.sideSources.appendChild(h('button', {
+      class: `side-item side-filter ${state.source === id ? 'active' : ''}`, type: 'button', dataset: { source: id },
+      onclick: () => setSource(id),
+    }, h('span', { text: label }), h('span', { class: 'side-n', text: String(count) })));
+  });
+
+  // 目录
+  els.sideFolders.innerHTML = '';
+  const folders = foldersForChips();
+  if (state.folder !== 'all' && !folders.includes(state.folder)) state.folder = 'all';
+  const countOf = (f) => allBooks().filter((b) => (state.source === 'all' || b.source === state.source) && (b.folder || '') === f).length;
+  const totalShown = allBooks().filter((b) => state.source === 'all' || b.source === state.source).length;
+  els.sideFolders.appendChild(h('button', {
+    class: `side-item side-filter ${state.folder === 'all' ? 'active' : ''}`, type: 'button',
+    onclick: () => setFolder('all'),
+  }, h('span', { text: '全部目录' }), h('span', { class: 'side-n', text: String(totalShown) })));
+  if (!folders.length) {
+    els.sideFolders.appendChild(h('div', { class: 'side-empty', text: '还没有子目录' }));
+  } else {
+    folders.forEach((f) => {
+      const depth = f.split('/').length - 1;
+      const b = h('button', {
+        class: `side-item side-filter ${state.folder === f ? 'active' : ''}`, type: 'button', title: f,
+        style: { paddingLeft: `${10 + depth * 14}px` }, onclick: () => setFolder(f),
+      }, h('span', { class: 'side-folder-name', text: f }), h('span', { class: 'side-n', text: String(countOf(f)) }));
+      els.sideFolders.appendChild(b);
+    });
+  }
+  updateLayoutUi();
+}
+
+function setSource(v) {
+  state.source = v;
+  if (v === 'all') state.folder = 'all';
+  renderControls(); renderSide(); renderStat(); renderGrid();
+}
+function setFolder(v) {
+  state.folder = v;
+  renderControls(); renderSide(); renderStat(); renderGrid();
 }
 
 function switchTab(tab) {
@@ -322,9 +464,9 @@ function renderControls() {
   const sc = els.sourceChips;
   sc.innerHTML = '';
   const ghCount = state.gh.length, localCount = state.local.length;
-  sc.appendChild(chip('全部', state.source === 'all', ghCount + localCount, () => { state.source = 'all'; state.folder = 'all'; renderControls(); renderStat(); renderGrid(); }, 'all'));
-  sc.appendChild(chip('GitHub', state.source === 'github', ghCount, () => { state.source = 'github'; renderControls(); renderStat(); renderGrid(); }, 'github'));
-  sc.appendChild(chip('本机', state.source === 'local', localCount, () => { state.source = 'local'; renderControls(); renderStat(); renderGrid(); }, 'local'));
+  sc.appendChild(chip('全部', state.source === 'all', ghCount + localCount, () => setSource('all'), 'all'));
+  sc.appendChild(chip('GitHub', state.source === 'github', ghCount, () => setSource('github'), 'github'));
+  sc.appendChild(chip('本机', state.source === 'local', localCount, () => setSource('local'), 'local'));
   // 目录
   const fc = els.folderChips;
   fc.innerHTML = '';
@@ -332,10 +474,10 @@ function renderControls() {
   if (state.folder !== 'all' && !folders.includes(state.folder)) state.folder = 'all';
   if (!folders.length) { fc.hidden = true; return; }
   fc.hidden = false;
-  fc.appendChild(chip('全部目录', state.folder === 'all', null, () => { state.folder = 'all'; renderControls(); renderStat(); renderGrid(); }, 'all'));
+  fc.appendChild(chip('全部目录', state.folder === 'all', null, () => setFolder('all'), 'all'));
   folders.forEach((f) => {
     const short = f.includes('/') ? f.split('/').pop() : f;
-    const b = chip(short, state.folder === f, null, () => { state.folder = state.folder === f ? 'all' : f; renderControls(); renderStat(); renderGrid(); }, f);
+    const b = chip(short, state.folder === f, null, () => setFolder(state.folder === f ? 'all' : f), f);
     b.title = f;
     fc.appendChild(b);
   });
@@ -428,7 +570,7 @@ function renderGrid() {
         h('div', { class: 'empty-ic', html: icon('search', 32) }),
         h('div', { class: 'empty-t', text: '没有符合条件的书' }),
         h('div', { class: 'empty-s', text: '换个关键词，或清除来源 / 目录筛选。' }),
-        h('div', { class: 'empty-actions' }, h('button', { class: 'btn soft', type: 'button', text: '清除筛选', onclick: () => { state.query = ''; els.searchInput.value = ''; els.searchClear.hidden = true; state.source = 'all'; state.folder = 'all'; renderControls(); renderStat(); renderGrid(); } })),
+        h('div', { class: 'empty-actions' }, h('button', { class: 'btn soft', type: 'button', text: '清除筛选', onclick: () => { state.query = ''; els.searchInput.value = ''; els.searchClear.hidden = true; state.source = 'all'; state.folder = 'all'; renderControls(); renderSide(); renderStat(); renderGrid(); } })),
       ));
     }
     return;
@@ -789,7 +931,7 @@ function buildSettings() {
   const page = els.settingsPage;
   page.innerHTML = '';
   const cfg = getGH();
-  const prefs = getPrefs();
+  let prefs = getPrefs();
 
   // ---- GitHub 书库 ----
   const ownerIn = inputEl('text', cfg.owner, '例如 OblivionCH');
@@ -862,6 +1004,21 @@ function buildSettings() {
     statusEl, metaEl,
   ));
 
+  // ---- 界面版式 ----
+  const layoutRow = h('div', { class: 'rset-chips layout-chips', id: 'set-layout-chips' });
+  const layoutBtns = LAYOUTS.map((l) => {
+    const b = h('button', { class: 'chip', type: 'button', text: l.name, dataset: { v: l.id }, title: l.hint, onclick: () => setLayoutPref(l.id) });
+    layoutRow.appendChild(b);
+    return [l.id, b];
+  });
+  const layoutNow = h('div', { class: 'set-meta', id: 'set-layout-now' });
+  page.appendChild(h('section', { class: 'card set-card' },
+    h('div', { class: 'ctitle' }, '界面版式', h('small', { text: '一套代码 · 三种形态' })),
+    h('p', { class: 'set-desc', text: '自动：窄屏（手机 / APK）用手机版式，宽屏（≥1024px）用桌面版式。手机版式在电脑上以手机框显示，便于测试手机 H5；桌面版式带左侧栏、多列书架和更宽的阅读区（翻页时可选双栏）。两种版式共用同一份本机书架、进度与书签。' }),
+    layoutRow,
+    layoutNow,
+  ));
+
   // ---- 默认阅读偏好 ----
   const themeRow = h('div', { class: 'rset-themes settings-themes' });
   const themeBtns = THEMES.map((t) => {
@@ -918,9 +1075,10 @@ function buildSettings() {
     h('p', { class: 'set-hint', text: 'APK 打包、应用内检查更新与云屿软件中心上架将在后续阶段接入。' }),
   ));
 
-  setUi = { statusEl, metaEl, storageEl, syncPrefsUi };
+  setUi = { statusEl, metaEl, storageEl, syncPrefsUi, layoutBtns, layoutNow };
   renderSettingsStatus();
   updateSettingsLive();
+  updateLayoutUi();
 }
 
 function inputEl(type, value, placeholder) {

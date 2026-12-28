@@ -11,7 +11,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SHOTS = path.join(ROOT, '.shots');
 fs.mkdirSync(SHOTS, { recursive: true });
 const PORT = Number(process.env.E2E_PORT || 5199);
-const URL = `http://127.0.0.1:${PORT}/index.html`;
+const BASE = `http://127.0.0.1:${PORT}/index.html`;
+const URL = `${BASE}?layout=phone`; // 手机视口段显式指定手机版式，避免将来宽视口机器误入桌面版式
 const CHROME = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const GH_TOKEN = process.env.E2E_GH_TOKEN || '';
 const SAMPLE = (n) => path.join(ROOT, 'samples', n);
@@ -158,6 +159,7 @@ async function main() {
     console.log('\n[1] 启动与书架');
     check(await ev(`return document.querySelectorAll('.tab').length === 2`), '底部两个页签（书架 / 设置）');
     check(await ev(`return !!document.querySelector('.topbar .bname') && document.querySelector('.bname').textContent === '云屿读书'`), '顶栏标题为「云屿读书」');
+    check(await ev(`return document.documentElement.dataset.layout === 'phone' && getComputedStyle(document.getElementById('side-nav')).display === 'none'`), '430px 视口 + ?layout=phone → 手机版式（无侧栏）');
     await shot('01-shelf-initial');
 
     console.log('\n[2] 导入本机文件（7 份样例）');
@@ -542,7 +544,116 @@ async function main() {
       console.log('\n[12] 跳过 GitHub 写测试（未提供 E2E_GH_TOKEN）');
     }
 
-    console.log('\n[13] 控制台检查');
+    console.log('\n[13] 桌面版式（1280×820，?layout=desktop）');
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 820, deviceScaleFactor: 1, mobile: false });
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+    await cdp.send('Page.navigate', { url: `${BASE}?layout=desktop` });
+    await waitFor(`window.YY && window.YY.state`, 15000, 'desktop boot');
+    await waitFor(`window.YY.state.ghStatus !== 'loading'`, 20000, 'desktop gh settled').catch(() => {});
+    await waitFor(`window.YY.state.local.length >= 6`, 8000, 'local books after reload');
+    check(await ev(`return document.documentElement.dataset.layout === 'desktop'`), '?layout=desktop 生效（html[data-layout=desktop]）');
+    check(await ev(`const s = document.getElementById('side-nav'); return getComputedStyle(s).display !== 'none' && s.getBoundingClientRect().width >= 220`), '桌面侧栏显示（宽 ≥ 220px）');
+    check(await ev(`return getComputedStyle(document.getElementById('tabbar')).display === 'none' && getComputedStyle(document.querySelector('#view-shelf .topbar')).display === 'none'`), '底部页签与手机顶栏在桌面版式下隐藏');
+    const gridCols = await ev(`return getComputedStyle(document.getElementById('book-grid')).gridTemplateColumns.split(' ').filter(Boolean).length`);
+    check(gridCols >= 5, `桌面书架多列网格（${gridCols} 列）`);
+    check(await ev(`return window.YY.layout().effective === 'desktop' && window.YY.layout().pref === 'desktop'`), 'YY.layout() 报告桌面版式');
+    // 侧栏筛选与主区联动
+    await ev(`Array.from(document.querySelectorAll('#side-sources .side-filter')).find(b => b.dataset.source === 'local').click(); return true`);
+    check(await ev(`return window.YY.state.source === 'local' && document.querySelector('#side-sources .side-filter[data-source="local"]').classList.contains('active')`), '侧栏来源筛选「本机书架」生效');
+    await ev(`Array.from(document.querySelectorAll('#side-folders .side-filter')).find(b => b.textContent.includes('旧书')).click(); return true`);
+    check(await ev(`return window.YY.state.folder === '归档/旧书' && Array.from(document.querySelectorAll('.book-title')).some(e => e.textContent === '旧编码 已改名')`), '侧栏目录筛选「归档/旧书」生效');
+    await shot('20-desktop-shelf-folder');
+    await ev(`Array.from(document.querySelectorAll('#side-sources .side-filter')).find(b => b.dataset.source === 'all').click(); return true`);
+    await waitFor(`window.YY.state.source === 'all' && window.YY.state.folder === 'all'`, 3000, 'desktop filter reset');
+    await shot('20-desktop-shelf');
+
+    // 阅读器：宽度 / 双栏 / 快捷键 / 悬停工具栏
+    await openBookByTitle('示例小说-星海拾遗');
+    await waitFor(`document.querySelector('.tx-cols p')`, 10000, 'desktop txt rendered');
+    const dw1 = await ev(`return Math.round(document.getElementById('rd-stage').getBoundingClientRect().width)`);
+    check(dw1 > 800, `桌面阅读区加宽（${dw1}px > 800px）`);
+    check(await ev(`return document.getElementById('reader').dataset.cols === '1'`), '默认单栏（reader[data-cols="1"]）');
+    await shot('21-desktop-reader');
+    await ev(`document.getElementById('rd-set-btn').click(); return true`);
+    await waitFor(`document.querySelector('.rd-set-sheet')`, 4000, 'reader settings sheet');
+    check(await ev(`return Array.from(document.querySelectorAll('.rd-set-sheet .rset-label')).some(e => !e.hidden && e.textContent.includes('分栏'))`), '桌面版式下界面设置出现「分栏」（单栏 / 双栏）');
+    await ev(`Array.from(document.querySelectorAll('.rd-set-sheet .chip')).find(b => b.textContent === '双栏').click(); return true`);
+    await waitFor(`document.getElementById('reader').dataset.cols === '2'`, 5000, 'two cols applied');
+    await sleep(500);
+    const dw2 = await ev(`return Math.round(document.getElementById('rd-stage').getBoundingClientRect().width)`);
+    check(dw2 > 1000, `双栏后阅读区进一步加宽（${dw2}px > 1000px）`);
+    const colInfo = await ev(`
+      const c = document.querySelector('.tx-cols');
+      const W = c.parentElement.clientWidth;
+      const cw = parseFloat(getComputedStyle(c).columnWidth);
+      return { W, cw };`);
+    check(colInfo.cw > colInfo.W * 0.4 && colInfo.cw < colInfo.W * 0.55, `TXT 双栏排版（栏宽 ${Math.round(colInfo.cw)}px / 视口 ${colInfo.W}px）`);
+    await closeSheet();
+    await shot('22-desktop-reader-2col');
+
+    const p0 = await ev(`return document.getElementById('rd-sub').textContent + ' · ' + document.getElementById('rd-meta-left').textContent`);
+    await ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); return true`);
+    await sleep(350);
+    const p1 = await ev(`return document.getElementById('rd-sub').textContent + ' · ' + document.getElementById('rd-meta-left').textContent`);
+    check(p1 !== p0, `键盘 → 翻页（${p0} → ${p1}）`);
+    await ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })); return true`);
+    await waitFor(`parseInt(document.getElementById('rd-slider').value, 10) >= 995`, 5000, 'End key seek');
+    check(true, '键盘 End 跳到书末（进度 ≥ 99.5%）');
+    await ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true })); return true`);
+    await waitFor(`document.getElementById('rd-sub').textContent.includes('开篇')`, 5000, 'Home key seek');
+    check(true, '键盘 Home 回到书首（开篇）');
+
+    // 悬停工具栏：底部区域显示，移开后自动收起
+    await ev(`document.getElementById('reader').classList.add('chrome-hidden'); return true`);
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 640, y: 806 });
+    await sleep(200);
+    check(await ev(`return !document.getElementById('reader').classList.contains('chrome-hidden')`), '桌面鼠标移到底部区域显示工具栏');
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 640, y: 400 });
+    await sleep(3000);
+    check(await ev(`return document.getElementById('reader').classList.contains('chrome-hidden')`), '鼠标移开后约 2.6 秒工具栏自动收起');
+    await closeReader();
+
+    // EPUB 双栏（分栏偏好此时已是双栏；容器宽 ≥ 800 时 epub.js 并排渲染两页）
+    await openBookByTitle('样例电子书');
+    await waitFor(`document.querySelector('.epub-wrap iframe')`, 15000, 'desktop epub rendered');
+    await sleep(900);
+    check(await ev(`return document.getElementById('reader').dataset.cols === '2'`), 'EPUB 在桌面版式下启用双栏（reader[data-cols="2"]）');
+    const epubInfo = await ev(`
+      const f = document.querySelector('.epub-wrap iframe');
+      const d = f.contentDocument;
+      const cw = d && d.body ? parseFloat(getComputedStyle(d.body).columnWidth) : 0;
+      return { fw: f.clientWidth, cw, meta: document.getElementById('rd-meta-left').textContent };`);
+    check(epubInfo.fw > 900 && epubInfo.cw > 0 && epubInfo.cw < epubInfo.fw * 0.55, `EPUB 双栏并排渲染（页宽 ${epubInfo.fw}px，栏宽 ${Math.round(epubInfo.cw)}px，${epubInfo.meta}）`);
+    await shot('22b-desktop-epub-2col');
+    await closeReader();
+    // 把分栏改回单栏，避免影响后续
+    await ev(`const s = JSON.parse(localStorage.getItem('yy_reader_prefs') || '{}'); s.columns = 1; localStorage.setItem('yy_reader_prefs', JSON.stringify(s)); return true`);
+
+    // 设置页（桌面）：界面版式三态切换
+    await ev(`document.getElementById('side-tab-settings').click(); return true`);
+    await waitFor(`document.querySelector('#view-settings.active')`, 3000, 'desktop settings view');
+    check(await ev(`return !!document.querySelector('#set-layout-chips') && document.querySelectorAll('#set-layout-chips .chip').length === 3`), '设置页出现「界面版式」三态切换');
+    check(await ev(`return /当前生效：桌面版式/.test(document.getElementById('set-layout-now').textContent)`), '设置页显示「当前生效：桌面版式」');
+    // 默认阅读偏好的主题按钮可点击（验证 const 重赋值修复）
+    await ev(`Array.from(document.querySelectorAll('#settings-page .settings-themes .rset-theme')).find(b => b.textContent.includes('羊皮')).click(); return true`);
+    check(await ev(`return JSON.parse(localStorage.getItem('yy_reader_prefs')).theme === 'sepia'`), '设置页默认主题可切换（羊皮）');
+    await ev(`Array.from(document.querySelectorAll('#settings-page .settings-themes .rset-theme')).find(b => b.textContent.includes('纸白')).click(); return true`);
+    await sleep(350);
+    await shot('23-desktop-settings');
+    // 切到手机版式：电脑上出现手机框
+    await ev(`Array.from(document.querySelectorAll('#set-layout-chips .chip')).find(b => b.textContent === '手机版式').click(); return true`);
+    await waitFor(`document.documentElement.dataset.layout === 'phone'`, 4000, 'phone layout applied');
+    check(await ev(`return document.querySelector('#set-layout-chips .chip.active') && document.querySelector('#set-layout-chips .chip.active').textContent === '手机版式'`), '「手机版式」chip 高亮，偏好已切换');
+    const phoneBox = await ev(`
+      const r = document.getElementById('app').getBoundingClientRect();
+      return { w: Math.round(r.width), side: getComputedStyle(document.getElementById('side-nav')).display, tabbar: getComputedStyle(document.getElementById('tabbar')).display };`);
+    check(phoneBox.w <= 480 && phoneBox.side === 'none' && phoneBox.tabbar !== 'none', `切到手机版式：电脑上显示手机框（宽 ${phoneBox.w}px，侧栏隐藏、底部页签恢复）`);
+    await shot('24-desktop-phone-frame');
+    await ev(`Array.from(document.querySelectorAll('#set-layout-chips .chip')).find(b => b.textContent === '桌面版式').click(); return true`);
+    await waitFor(`document.documentElement.dataset.layout === 'desktop'`, 4000, 'desktop layout restored');
+    check(await ev(`return getComputedStyle(document.getElementById('side-nav')).display !== 'none' && getComputedStyle(document.getElementById('tabbar')).display === 'none'`), '切回桌面版式：侧栏恢复、页签隐藏');
+
+    console.log('\n[14] 控制台检查');
     const realErrors = consoleErrors.filter((e) => !/Failed to load resource|net::ERR_|favicon/.test(e));
     if (consoleErrors.length && !GH_TOKEN) console.log('  （有 ' + consoleErrors.length + ' 条网络/控制台记录，可能来自 GitHub 不可达，属预期）');
     console.log(consoleErrors.slice(0, 12).map((e) => '    · ' + e.slice(0, 220)).join('\n'));

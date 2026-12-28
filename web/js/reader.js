@@ -1,7 +1,7 @@
 // 云屿读书 · 阅读器外壳（全屏覆盖层）：工具栏、进度、书签、目录、界面设置，调度各格式渲染器
 import { h, $, icon, debounce } from './util.js';
 import { percentText, clamp, formatRelTime, detectFormat } from './core.js';
-import { getGH, getPrefs, setPrefs, themeOf, THEMES, FONTS, fontOf, getProgress, setProgress, getMarks, addMark, removeMark } from './store.js';
+import { getGH, getPrefs, setPrefs, themeOf, THEMES, FONTS, fontOf, getProgress, setProgress, getMarks, addMark, removeMark, isDesktopLayout } from './store.js';
 import { fetchBookBytes } from './github.js';
 import { getLocalBytes } from './locallib.js';
 import { openSheet, closeTopSheet, hasOpenSheet, promptDialog, toast } from './ui.js';
@@ -19,6 +19,7 @@ let token = 0;
 let seeking = false;
 let seekTimer = 0;
 let swipeAt = 0;
+let idleTimer = 0;
 let readerSheets = [];
 
 function init() {
@@ -104,7 +105,7 @@ function init() {
     }
   }, { passive: true });
 
-  // 键盘
+  // 键盘：← → 翻页，空格 / PageDown / PageUp 翻页，Home / End 首尾，Esc 退出
   document.addEventListener('keydown', (e) => {
     if (!current || els.reader.hidden) return;
     if (hasOpenSheet()) return;
@@ -113,13 +114,42 @@ function init() {
     if (e.key === 'Escape') { e.preventDefault(); closeReader(); }
     else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); goPrev(); }
     else if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') { e.preventDefault(); goNext(); }
+    else if (e.key === 'Home') { e.preventDefault(); seekTo(0); }
+    else if (e.key === 'End') { e.preventDefault(); seekTo(1); }
+  });
+
+  // 桌面版式：鼠标移到窗口顶部 / 底部区域时显示上下工具栏，移开后自动收起；点按中间区域仍可手动切换
+  els.reader.addEventListener('mousemove', (e) => {
+    if (!current || !isDesktopLayout()) return;
+    const y = e.clientY, H = window.innerHeight || 0;
+    if (y < 76 || y > H - 112) {
+      if (els.reader.classList.contains('chrome-hidden')) setChrome(true);
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        if (current && isDesktopLayout() && !hasOpenSheet()) setChrome(false);
+      }, 2600);
+    }
+  });
+
+  // 版式在阅读中被切换（例如自动版式跨断点 / 网址参数）：重新套用样式并通知渲染器
+  document.addEventListener('yy:layout', () => {
+    if (!inited || !current) return;
+    applyReaderStyle();
+    if (current.ctrl) {
+      try { Promise.resolve(current.ctrl.applyPrefs({ ...prefs }, themeOf(prefs.theme))).catch((e) => console.warn(e)); } catch (e) { console.warn(e); }
+    }
   });
 }
 
 // ---------- 主题 / 变量 ----------
+function twoColsActive() {
+  return !!(prefs.columns === 2 && isDesktopLayout() && prefs.flow !== 'scrolled' && current && (current.kind === 'text' || current.kind === 'epub'));
+}
+
 function applyReaderStyle() {
   const theme = themeOf(prefs.theme);
   els.reader.dataset.theme = theme.id;
+  els.reader.dataset.cols = twoColsActive() ? '2' : '1';
   els.reader.style.setProperty('--rd-font', fontOf(prefs.font).stack);
   els.reader.style.setProperty('--rd-fs', prefs.fontSize + 'px');
   els.reader.style.setProperty('--rd-lh', String(prefs.lineHeight));
@@ -245,6 +275,7 @@ export async function openBook(item, opts = {}) {
     marks: getMarks(item.key), kind: item.kind || (detectFormat(item.name) || {}).kind || '',
     onClose: opts.onClose || null,
   };
+  applyReaderStyle(); // current 就绪后重算 data-cols（双栏）
   els.reader.hidden = false;
   els.reader.setAttribute('aria-hidden', 'false');
   els.reader.classList.remove('chrome-hidden');
@@ -329,6 +360,7 @@ export function closeReader(silent = false) {
   token++;
   persistSoon.cancel && persistSoon.cancel();
   clearTimeout(seekTimer);
+  clearTimeout(idleTimer);
   persistNow();
   closeReaderSheets();
   const cur = current;
@@ -484,10 +516,28 @@ function showSettings() {
       flowRow.appendChild(b);
       return b;
     });
+    // 分栏（仅桌面版式 · 翻页模式，TXT / EPUB 适用）
+    let colsLabel = null, colsRow = null;
+    const colsBtns = [];
+    if (kind === 'epub' || kind === 'text') {
+      colsLabel = h('div', { class: 'rset-label', text: '分栏（桌面版式 · 翻页模式）' });
+      colsRow = h('div', { class: 'rset-chips' });
+      [[1, '单栏'], [2, '双栏']].forEach(([v, label]) => {
+        const b = h('button', { class: 'chip', type: 'button', text: label, dataset: { v: String(v) }, onclick: () => { changePrefs({ columns: v }); syncChips(); } });
+        colsRow.appendChild(b);
+        colsBtns.push([v, b]);
+      });
+    }
     function syncChips() {
       lhBtns.forEach((b) => b.classList.toggle('active', Math.abs(Number(b.dataset.v) - prefs.lineHeight) < 0.01));
       fontBtns.forEach((b) => b.classList.toggle('active', b.dataset.id === prefs.font));
       flowBtns.forEach((b) => b.classList.toggle('active', b.dataset.v === prefs.flow));
+      colsBtns.forEach(([v, b]) => b.classList.toggle('active', Number(v) === Number(prefs.columns)));
+      if (colsLabel) {
+        const show = isDesktopLayout() && prefs.flow === 'paginated';
+        colsLabel.hidden = !show;
+        colsRow.hidden = !show;
+      }
     }
     syncChips();
     body.appendChild(h('div', { class: 'rset-label', text: '行距' }));
@@ -497,6 +547,8 @@ function showSettings() {
     if (kind === 'epub' || kind === 'text') {
       body.appendChild(h('div', { class: 'rset-label', text: '排版方式' }));
       body.appendChild(flowRow);
+      body.appendChild(colsLabel);
+      body.appendChild(colsRow);
     }
   }
 

@@ -18,6 +18,35 @@
 
 <div class="app" id="app">
 
+  <!-- 侧栏：仅桌面版式显示 -->
+  <aside class="side" id="side-nav" aria-label="侧栏">
+    <div class="side-brand">
+      <span class="bicon" id="side-brand-icon"></span>
+      <div class="btxt">
+        <div class="bname">云屿读书</div>
+        <div class="bsub" id="side-bsub">我的随身书架</div>
+      </div>
+    </div>
+    <nav class="side-nav" aria-label="主导航">
+      <button class="side-item active" type="button" data-tab="shelf" id="side-tab-shelf"></button>
+      <button class="side-item" type="button" data-tab="settings" id="side-tab-settings"></button>
+    </nav>
+    <div class="side-sec">
+      <div class="side-label">来源</div>
+      <div class="side-list" id="side-sources"></div>
+    </div>
+    <div class="side-sec side-grow">
+      <div class="side-label">目录</div>
+      <div class="side-list" id="side-folders"></div>
+    </div>
+    <div class="side-foot">
+      <button class="side-item" type="button" id="side-refresh"></button>
+      <button class="side-item" type="button" id="side-layout"></button>
+    </div>
+  </aside>
+
+  <div class="main" id="main">
+
   <!-- ============ 书架 ============ -->
   <section class="view active" id="view-shelf" aria-label="书架">
     <header class="topbar">
@@ -68,7 +97,7 @@
       </div>
     </header>
     <div class="page" id="settings-page"></div>
-    <div class="shelf-foot">云屿读书 v0.1.0 · H5 预览版</div>
+    <div class="shelf-foot">云屿读书 v0.1.1 · H5 预览版</div>
   </section>
 
   <!-- 底部页签 -->
@@ -95,6 +124,8 @@
   <input type="file" id="file-local" hidden multiple accept=".epub,.pdf,.txt,.md,.markdown,.html,.htm,.png,.jpg,.jpeg,.webp,.gif">
   <input type="file" id="file-folder" hidden webkitdirectory directory multiple>
   <input type="file" id="file-upload" hidden multiple>
+
+  </div><!-- /.main -->
 </div>
 
 <!-- ============ 阅读器（全屏覆盖层） ============ -->

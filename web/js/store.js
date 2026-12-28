@@ -45,7 +45,29 @@ export const FONTS = [
 
 export function fontOf(id) { return FONTS.find((f) => f.id === id) || FONTS[0]; }
 
-export const DEFAULT_PREFS = { theme: 'paper', fontSize: 18, lineHeight: 1.8, font: 'system', flow: 'paginated', pdfZoom: 1 };
+// ---------- 界面版式（一套代码，三种形态） ----------
+// auto：窄屏（手机 / APK）手机版式，宽屏（≥1024px）桌面版式；phone：强制手机版式（电脑上以手机框显示，测 H5 用）；desktop：强制桌面版式
+export const LAYOUTS = [
+  { id: 'auto', name: '自动', hint: '窄屏手机版式 · 宽屏（≥1024px）桌面版式' },
+  { id: 'phone', name: '手机版式', hint: '430~480px 手机框，在电脑上测试手机 H5' },
+  { id: 'desktop', name: '桌面版式', hint: '左侧栏 + 多列书架 + 更宽的阅读区' },
+];
+export const DESKTOP_MIN_WIDTH = 1024;
+
+export function resolveLayout(pref, width) {
+  if (pref === 'phone' || pref === 'desktop') return pref;
+  const w = width != null ? width : (typeof window !== 'undefined' ? window.innerWidth : 0);
+  return w >= DESKTOP_MIN_WIDTH ? 'desktop' : 'phone';
+}
+
+export function layoutOf(pref) { return LAYOUTS.find((l) => l.id === pref) || LAYOUTS[0]; }
+
+/** 当前生效的版式是否桌面（由 app.js 写在 <html data-layout="..."> 上） */
+export function isDesktopLayout() {
+  return typeof document !== 'undefined' && document.documentElement.dataset.layout === 'desktop';
+}
+
+export const DEFAULT_PREFS = { theme: 'paper', fontSize: 18, lineHeight: 1.8, font: 'system', flow: 'paginated', pdfZoom: 1, layout: 'auto', columns: 1 };
 
 export function getPrefs() {
   const p = { ...DEFAULT_PREFS, ...(lsGet(K.prefs, {}) || {}) };
@@ -55,6 +77,8 @@ export function getPrefs() {
   if (!THEMES.some((t) => t.id === p.theme)) p.theme = 'paper';
   if (!FONTS.some((f) => f.id === p.font)) p.font = 'system';
   if (!['paginated', 'scrolled'].includes(p.flow)) p.flow = 'paginated';
+  if (!LAYOUTS.some((l) => l.id === p.layout)) p.layout = 'auto';
+  p.columns = Number(p.columns) === 2 ? 2 : 1;
   return p;
 }
 

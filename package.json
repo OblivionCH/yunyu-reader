@@ -1,6 +1,6 @@
 {
   "name": "yunyu-reader",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "云屿读书 — 书库在 GitHub、书本不进安装包的个人电子书阅读器（H5 预览版）",
   "scripts": {

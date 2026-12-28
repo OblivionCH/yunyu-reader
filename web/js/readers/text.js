@@ -1,6 +1,7 @@
 // 云屿读书 · TXT 渲染器：编码自动识别 → 分章 → CSS 多栏翻页 / 整本滚动
 import { decodeText, buildSections, clamp } from '../core.js';
 import { debounce } from '../util.js';
+import { isDesktopLayout } from '../store.js';
 
 const GAP = 34;
 
@@ -63,15 +64,22 @@ export async function createText(ctx) {
     cols.appendChild(frag);
   }
 
+  // 每页栏数：仅桌面版式 + 翻页模式 + 偏好双栏时生效
+  function colsPerPage() {
+    return (prefs.columns === 2 && mode === 'page' && isDesktopLayout()) ? 2 : 1;
+  }
+
   function measure(keepRatio) {
     if (mode !== 'page' || !viewport || !cols) return;
     const W = viewport.clientWidth, H = viewport.clientHeight;
     if (W < 40 || H < 40) return;
     const prevCount = pageCount;
     const ratio = prevCount > 1 ? page / (prevCount - 1) : 0;
+    const k = colsPerPage();
+    const colW = Math.max(80, (W - (k - 1) * GAP) / k);
     cols.style.width = W + 'px';
     cols.style.height = H + 'px';
-    cols.style.columnWidth = W + 'px';
+    cols.style.columnWidth = colW + 'px';
     cols.style.columnGap = GAP + 'px';
     const sw = cols.scrollWidth;
     pageCount = Math.max(1, Math.ceil((sw + GAP) / (W + GAP)));

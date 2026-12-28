@@ -152,3 +152,16 @@
 .ui-sheet[data-theme] .ui-field-err{color:#d06761}
 .ui-sheet[data-theme] .ui-sheet-body::-webkit-scrollbar{width:5px}
 .ui-sheet[data-theme] .ui-sheet-body::-webkit-scrollbar-thumb{background:var(--rd-line);border-radius:3px}
+
+/* ---------- 桌面版式（html[data-layout="desktop"]） ---------- */
+html[data-layout="desktop"] .rd-stage{max-width:880px;padding:calc(68px + env(safe-area-inset-top)) 44px calc(108px + env(safe-area-inset-bottom))}
+html[data-layout="desktop"] .rd-bar-in{max-width:880px;padding:0 16px}
+html[data-layout="desktop"] .rd-bottom .rd-bar-in{padding:6px 16px 8px}
+html[data-layout="desktop"] .reader[data-cols="2"] .rd-stage{max-width:1160px}
+html[data-layout="desktop"] .reader[data-cols="2"] .rd-bar-in{max-width:1160px}
+html[data-layout="desktop"] .rd-row2{justify-content:center;gap:28px}
+html[data-layout="desktop"] .rd-btn:hover,html[data-layout="desktop"] .rd-tool:hover{background:var(--rd-soft)}
+html[data-layout="desktop"] .rd-title{font-size:15px}
+html[data-layout="desktop"] .rd-sub{font-size:11.5px}
+html[data-layout="desktop"] .doc-body{max-width:800px;margin:0 auto}
+html[data-layout="desktop"] .reader[data-cols="2"] .doc-body{max-width:none}
