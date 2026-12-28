@@ -77,3 +77,6 @@ MOBI / AZW3 / FB2 / CBZ / DOCX 已识别并提示「待支持」，方案见文�
 - 仓库运行时文件只放在 `.reader/`（同步状态、用户注册表、分享消息），不放进 `books/` 的公用区，也不会进入安装包。
 - 多人共用书库：信任所有用户、没有管理员；应用内只做普通提交（不提供强推），建议在 GitHub 仓库设置里对 `main` 开启分支保护、禁止强推与删除。
 - APK 阶段沿用 `apk-release-update` 规范：一包一证、versionCode 单调递增、GitHub Release 与 MCHub 同一产物同一 SHA-256。
+- **APK 预置默认 Token（可选）**：复制 `web/js/local-token.example.js` 为 `web/js/local-token.js` 并填入 Token（该文件已列入 `.gitignore`，**绝不提交到公开仓库**）。它只在 Capacitor 原生壳（`isNativePlatform()`）里生效，作为内置默认 GitHub Token 免去首次填写；公开 H5、本机 `npm run serve` 预览与 E2E 都不会加载它。设置页可填自己的 Token 覆盖，留空即回退内置。
+  - 注意：APK 分发后 token 可被解包获得，只建议给「本来就让所有人写」的公开书库用；token 有效期（Fine-grained 常见 30/90 天）到期后需重新生成、替换本文件并重新打包。
+  - 换电脑 / 重新 clone 仓库后需要重新创建该文件；若不需要内置，不创建（或删掉）即可。

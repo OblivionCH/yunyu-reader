@@ -1,5 +1,11 @@
 # 更新日志
 
+## 未发布 · APK 预置默认 Token（工程）
+
+- 新增本地 `web/js/local-token.js`（`.gitignore` 已忽略、不进公开仓库；示例见 `web/js/local-token.example.js`）：仅在 Capacitor 原生壳（APK）中载入为内置默认 GitHub Token，免首次在设置页填写；公开 H5、本机预览与 E2E 不加载。设置页仍可填自己的 Token 覆盖，清空即回退内置。
+- `store.js` 增加内置 Token 回退（`setBuiltinToken` / `hasBuiltinToken`），`app.js` 启动时在原生环境动态导入（缺失则静默回退手填）；设置页在启用内置时给出说明。
+- 安全边界：APK 分发后 token 可被解包获得，仅建议用于公开共享写权限的书库；注意 Fine-grained Token 有效期，到期前换新并重新打包；`local-token.js` 不进 git，换机后需重建。
+
 ## v0.3.0 · 2026-12-28
 
 **用户名（= 个人上传区 = 同步空间 = 消息身份）**

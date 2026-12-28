@@ -11,6 +11,7 @@ import {
   getProgress, recentProgress, removeProgress, removeAllMarks, migrateKey,
   getShelfCache, setShelfCache, getSyncCfg, setSyncCfg, getSyncStatus,
   getUser, setUser, getRegistryCache, setRegistryCache, getMsgCache, setMsgCache,
+  setBuiltinToken, hasBuiltinToken,
 } from './store.js';
 import * as GH from './github.js';
 import {
@@ -259,7 +260,20 @@ function wireEvents() {
   window.addEventListener('beforeunload', () => { /* 进度已在翻页时持久化 */ });
 }
 
+// 内置默认 Token（仅 APK / Capacitor 原生壳）：
+// 打包时把本地 web/js/local-token.js（已 .gitignore，不提交公开仓库）放进 web/js；
+// 公开 H5 与本机 H5 预览不加载（不暴露凭据、也不影响无 Token 的测试与只读流程）。
+async function loadBuiltinToken() {
+  try {
+    const cap = window.Capacitor;
+    if (!(cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform())) return;
+    const mod = await import('./local-token.js');
+    if (mod && mod.BUILTIN_GH_TOKEN) setBuiltinToken(mod.BUILTIN_GH_TOKEN);
+  } catch { /* 没有 local-token.js 或加载失败 → 回退为手填 Token */ }
+}
+
 async function boot() {
+  await loadBuiltinToken();
   // 网址参数 ?layout=auto|phone|desktop：本次会话临时覆盖偏好（E2E / 截图 / 演示用），不写入 localStorage
   try {
     const q = new URLSearchParams(location.search).get('layout');
@@ -1918,6 +1932,9 @@ function buildSettings() {
       field('分支', branchIn), field('书库目录', dirIn),
     ),
     field('GitHub Token（可选）', h('div', { class: 'in-wrap' }, tokenIn, eyeBtn)),
+    hasBuiltinToken()
+      ? h('p', { class: 'set-hint', text: '当前 APK 已内置默认 Token（上方已预填）：保持原样或清空都使用它；填入自己的 Token 可覆盖。' })
+      : null,
     h('p', { class: 'set-hint' }, '建议用 Fine-grained Token：只勾选本仓库，权限只需 Contents: Read and write。Token 仅保存在本机；换设备或清站点数据后需重填。 ', h('a', { href: 'https://github.com/settings/tokens?type=beta', target: '_blank', rel: 'noopener', text: '去 GitHub 创建 →' })),
     h('div', { class: 'set-actions' }, saveBtn, openBtn),
     statusEl, metaEl,

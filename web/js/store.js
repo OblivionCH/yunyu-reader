@@ -28,7 +28,15 @@ export function normalizeGH(cfg) {
   return c;
 }
 
-export function getGH() { return normalizeGH(lsGet(K.gh, {})); }
+// 内置默认 Token（仅 APK 打包时由 app.js 从 local-token.js 注入；H5 版为空）
+let BUILTIN_TOKEN = '';
+export function setBuiltinToken(t) { BUILTIN_TOKEN = String(t || '').trim(); }
+export function hasBuiltinToken() { return !!BUILTIN_TOKEN; }
+export function getGH() {
+  const c = normalizeGH(lsGet(K.gh, {}));
+  if (!c.token && BUILTIN_TOKEN) c.token = BUILTIN_TOKEN; // 本机未填 Token 时用内置凭据
+  return c;
+}
 export function setGH(patch) { const next = normalizeGH({ ...getGH(), ...patch }); lsSet(K.gh, next); return next; }
 
 // ---------- 阅读主题 ----------
