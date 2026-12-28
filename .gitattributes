@@ -1,0 +1,13 @@
+# 文本统一 LF；示例书与书库文件按原字节保存（含 GBK 文本 / PDF / EPUB / PNG）
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.pdf binary
+*.epub binary
+*.woff binary
+*.woff2 binary
+samples/* -text
+books/** -text
