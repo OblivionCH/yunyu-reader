@@ -586,8 +586,14 @@ async function main() {
       await ev(`
         const cfg = JSON.parse(localStorage.getItem('yy_reader_gh'));
         const g = await import('./js/github.js');
-        const { items, msgFiles } = await g.listShelf(cfg, { user: 'e2e-alice' });
-        for (const b of items) if (b.path.startsWith('_users/e2e-') || b.path.startsWith('发布测试/')) await g.deleteBook(cfg, b.path).catch(() => {});
+        const all = [];
+        let msgFiles = [];
+        for (const u of ['e2e-alice', 'e2e-alice2', 'e2e-bob']) {
+          const r = await g.listShelf(cfg, { user: u });
+          all.push(...r.items);
+          msgFiles = r.msgFiles || [];
+        }
+        for (const b of all) if (b.path.startsWith('_users/e2e-') || b.path.startsWith('发布测试/')) await g.deleteBook(cfg, b.path).catch(() => {});
         for (const p of ['.reader/e2e-alice/state.json', '.reader/e2e-alice2/state.json', '.reader/e2e-bob/state.json']) await g.deleteRepoFile(cfg, p).catch(() => {});
         for (const f of (msgFiles || [])) {
           const r = await g.readTextFileAt(cfg, f.path, cfg.branch).catch(() => null);
@@ -1071,6 +1077,21 @@ async function main() {
     await ev(`Array.from(document.querySelectorAll('#set-layout-chips .chip')).find(b => b.textContent === '桌面版式').click(); return true`);
     await waitFor(`document.documentElement.dataset.layout === 'desktop'`, 4000, 'desktop layout restored');
     check(await ev(`return getComputedStyle(document.getElementById('side-nav')).display !== 'none' && getComputedStyle(document.getElementById('tabbar')).display === 'none'`), '切回桌面版式：侧栏恢复、页签隐藏');
+
+    // [14.5] 测试后段（离线缓存 / 桌面版式）仍可能触发同步或留下进度，结束时再清一次测试痕迹
+    if (GH_TOKEN) {
+      await ev(`
+        const st = await import('./js/store.js');
+        st.setSyncCfg({ enabled: false });
+        const cfg = JSON.parse(localStorage.getItem('yy_reader_gh'));
+        const g = await import('./js/github.js');
+        for (const u of ['e2e-alice', 'e2e-alice2', 'e2e-bob']) {
+          const { items } = await g.listShelf(cfg, { user: u });
+          for (const b of items) if (b.path.startsWith('_users/e2e-') || b.path.startsWith('发布测试/')) await g.deleteBook(cfg, b.path).catch(() => {});
+        }
+        for (const p of ['.reader/e2e-alice/state.json', '.reader/e2e-alice2/state.json', '.reader/e2e-bob/state.json']) await g.deleteRepoFile(cfg, p).catch(() => {});
+        return true;`);
+    }
 
     console.log('\n[15] 控制台检查');
     const realErrors = consoleErrors.filter((e) => !/Failed to load resource|net::ERR_|favicon/.test(e));

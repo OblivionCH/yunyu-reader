@@ -54,6 +54,25 @@ export function rafThrottle(fn) {
 
 export function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
+/** 是否运行在 Capacitor 原生壳（APK）中；H5 / 本地预览 / E2E 均返回 false */
+export function isNativeShell() {
+  const c = typeof window !== 'undefined' ? window.Capacitor : null;
+  return !!(c && typeof c.isNativePlatform === 'function' && c.isNativePlatform());
+}
+
+/** 打开外链：原生壳优先 Browser 插件，其次 _system 交给系统浏览器；H5 新标签页打开 */
+export function openExternal(url) {
+  const u = String(url || '');
+  if (!/^https?:\/\//i.test(u)) return;
+  if (isNativeShell()) {
+    const c = window.Capacitor;
+    const b = c && c.Plugins && (c.Plugins.Browser || c.Plugins.BrowserPlugin);
+    if (b && typeof b.open === 'function') { try { b.open({ url: u }); return; } catch { /* 回退 */ } }
+    try { window.open(u, '_system'); return; } catch { /* 回退 */ }
+  }
+  window.open(u, '_blank', 'noopener');
+}
+
 export function lsGet(key, def) {
   try {
     const raw = localStorage.getItem(key);

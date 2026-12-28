@@ -99,7 +99,7 @@ export async function listShelf(cfg, { user = '' } = {}) {
       msgFiles.push({ path: e.path, name: basename(e.path), sha: e.sha || '', size: Number(e.size) || 0 });
     }
   }
-  return { items: parseTree(json, cfg.dir, { user }), truncated: !!json.truncated, msgFiles };
+  return { items: parseTree(json, cfg.dir, { user }), truncated: !!json.truncated, msgFiles, treeSha: json.sha || '' };
 }
 
 /** 查询书库内某个相对路径的文件（返回 {sha,size}|null|{dir:true}） */
@@ -409,7 +409,7 @@ export async function claimUser(cfg, name, { oldName } = {}) {
     }
     return entries;
   });
-  return { commit: commit.sha, registry: finalReg, movedFiles, movedState, skippedExisting };
+  return { commit: commit.sha, treeSha: (commit.tree && commit.tree.sha) || '', registry: finalReg, movedFiles, movedState, skippedExisting };
 }
 
 // ---------- 提交历史（操作记录与撤销） ----------

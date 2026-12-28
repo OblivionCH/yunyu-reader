@@ -83,7 +83,7 @@ function init() {
   els.slider.addEventListener('input', () => {
     seeking = true;
     const v = Number(els.slider.value) / 1000;
-    els.percent.textContent = percentText(v);
+    els.percent.textContent = progressLabel(v);
     clearTimeout(seekTimer);
     seekTimer = setTimeout(() => seekTo(v), 70);
   });
@@ -238,6 +238,12 @@ function toggleBookmark() {
   if (openMarkSheet) openMarkSheet.rebuild();
 }
 
+// 进度百分比：刚开始读（>0%）时最少显示 1%，避免一直停在 0%
+function progressLabel(p) {
+  const v = clamp(Number(p) || 0, 0, 1);
+  if (v <= 0) return '0%';
+  return `${Math.max(1, Math.round(v * 100))}%`;
+}
 // ---------- 渲染器回调 ----------
 function cbFor(myToken) {
   return {
@@ -246,7 +252,7 @@ function cbFor(myToken) {
       current.progress = p;
       els.slider.disabled = false;
       if (!seeking) els.slider.value = String(Math.round(clamp(p.percent || 0, 0, 1) * 1000));
-      els.percent.textContent = percentText(p.percent || 0);
+      els.percent.textContent = progressLabel(p.percent || 0);
       els.metaLeft.textContent = p.pageText || '';
       els.sub.textContent = [p.label, current.note].filter(Boolean).join(' · ') || current.item.title;
       updateMarkBtn();
@@ -382,6 +388,13 @@ export async function openBook(item, opts = {}) {
     else throw new Error('暂不支持打开这种格式');
     if (myToken !== token || !current) { try { ctrl.destroy(); } catch { /* ignore */ } return; }
     current.ctrl = ctrl;
+    // 首次打开阅读器的一次性手势提示
+    try {
+      if (!localStorage.getItem('yy_reader_tip_seen')) {
+        localStorage.setItem('yy_reader_tip_seen', '1');
+        toast('点两侧翻页 · 点中间隐藏或显示工具栏', { duration: 3400 });
+      }
+    } catch { /* ignore */ }
   } catch (e) {
     if (myToken !== token) return;
     showError((e && e.message) || String(e));

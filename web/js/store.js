@@ -32,6 +32,9 @@ export function normalizeGH(cfg) {
 let BUILTIN_TOKEN = '';
 export function setBuiltinToken(t) { BUILTIN_TOKEN = String(t || '').trim(); }
 export function hasBuiltinToken() { return !!BUILTIN_TOKEN; }
+export function getBuiltinToken() { return BUILTIN_TOKEN; }
+/** 本机是否保存过用户自己填写的 Token（用于区分内置默认 Token 与自定义 Token） */
+export function hasCustomToken() { return !!normalizeGH(lsGet(K.gh, {})).token; }
 export function getGH() {
   const c = normalizeGH(lsGet(K.gh, {}));
   if (!c.token && BUILTIN_TOKEN) c.token = BUILTIN_TOKEN; // 本机未填 Token 时用内置凭据

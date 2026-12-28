@@ -1,17 +1,17 @@
 // 云屿读书 · 书架与设置（应用入口）
 import {
-  detectFormat, bookTitle, formatBytes, formatRelTime, percentText, coverPalette, extOf,
+  detectFormat, bookTitle, formatBytes, formatRelTime, percentText, coverPalette, coverVariant, extOf,
   sanitizeName, withSameExt, joinPath, dirname, basename, uniqueName, clamp, isValidSpace,
   isValidUser, sameUser, personalDir, gitBlobSha, classifyDest, registryHas,
   parseTree, MSG_ROOT,
 } from './core.js';
-import { h, icon, brandMark } from './util.js';
+import { h, icon, brandMark, isNativeShell, openExternal, sleep } from './util.js';
 import {
   getGH, setGH, normalizeGH, getPrefs, setPrefs, THEMES, LAYOUTS, resolveLayout, DESKTOP_MIN_WIDTH,
   getProgress, recentProgress, removeProgress, removeAllMarks, migrateKey,
   getShelfCache, setShelfCache, getSyncCfg, setSyncCfg, getSyncStatus,
   getUser, setUser, getRegistryCache, setRegistryCache, getMsgCache, setMsgCache,
-  setBuiltinToken, hasBuiltinToken,
+  setBuiltinToken, hasBuiltinToken, getBuiltinToken, hasCustomToken,
 } from './store.js';
 import * as GH from './github.js';
 import {
@@ -22,10 +22,11 @@ import { syncNow, initSync, onSyncChange, statePath } from './sync.js';
 import { listOps, undoOp, opMessage } from './history.js';
 import { loadMessages, sendShare, visibleMessages, unreadCount, markRead, resolveSharedBook, msgPath } from './messages.js';
 import { actionSheet, confirmDialog, promptDialog, infoDialog, chooseFolderDialog, loadingOverlay, toast, openSheet, hasOpenSheet, closeTopSheet } from './ui.js';
-import { openBook } from './reader.js';
+import { openBook, closeReader, isReaderOpen } from './reader.js';
 
 const APP_VERSION = '0.3.0';
 const REPO_URL = 'https://github.com/OblivionCH/yunyu-reader';
+const IS_NATIVE = isNativeShell(); // Capacitor 原生壳（APK）为 true；H5 / 预览 / E2E 为 false
 
 const state = {
   tab: 'shelf',
@@ -161,7 +162,7 @@ function foldersForChips() {
 
 // ---------- 初始化 ----------
 function cacheEls() {
-  const ids = ['app', 'view-shelf', 'view-settings', 'btn-refresh', 'btn-goto-settings', 'btn-msgs', 'brand-icon', 'brand-sub', 'gh-banner', 'continue-card',
+  const ids = ['app', 'view-shelf', 'view-settings', 'btn-refresh', 'btn-msgs', 'brand-icon', 'brand-sub', 'gh-banner', 'continue-card',
     'source-chips', 'folder-chips', 'search-input', 'search-clear', 'search-ic', 'shelf-stat', 'book-grid', 'shelf-empty',
     'fab-add', 'manage-bar', 'm-select-all', 'm-publish', 'm-move', 'm-delete', 'm-done', 'tabbar', 'settings-page',
     'file-local', 'file-folder', 'file-upload', 'manage-count',
@@ -175,7 +176,6 @@ function injectIcons() {
   if (sb) sb.innerHTML = brandMark(30);
   if (els.sideBrandIcon) els.sideBrandIcon.innerHTML = brandMark(34);
   els.btnRefresh.innerHTML = icon('refresh', 20);
-  els.btnGotoSettings.innerHTML = icon('sliders', 20);
   if (els.btnMsgs) els.btnMsgs.innerHTML = icon('mail', 20) + '<span class="dot-badge" id="msg-dot" hidden></span>';
   els.searchIc.innerHTML = icon('search', 18);
   els.searchClear.innerHTML = icon('x', 16);
@@ -219,7 +219,6 @@ function wireEvents() {
     const onChange = () => { if (layoutPref() === 'auto') applyLayout(); };
     if (mq.addEventListener) mq.addEventListener('change', onChange); else if (mq.addListener) mq.addListener(onChange);
   } catch { /* ignore */ }
-  els.btnGotoSettings.addEventListener('click', () => switchTab('settings'));
   els.btnRefresh.addEventListener('click', () => { if (state.ghStatus === 'loading') return; refreshGH(); });
   els.fabAdd.addEventListener('click', () => showAddSheet());
 
@@ -265,11 +264,44 @@ function wireEvents() {
 // 公开 H5 与本机 H5 预览不加载（不暴露凭据、也不影响无 Token 的测试与只读流程）。
 async function loadBuiltinToken() {
   try {
-    const cap = window.Capacitor;
-    if (!(cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform())) return;
+    if (!IS_NATIVE) return;
     const mod = await import('./local-token.js');
     if (mod && mod.BUILTIN_GH_TOKEN) setBuiltinToken(mod.BUILTIN_GH_TOKEN);
   } catch { /* 没有 local-token.js 或加载失败 → 回退为手填 Token */ }
+}
+
+// ---------- Android 返回键：先关弹层，再退阅读器，再回书架，最后才退出 ----------
+function getNativeApp() {
+  const c = window.Capacitor;
+  return (c && c.Plugins && c.Plugins.App) || null;
+}
+function handleBack() {
+  if (hasOpenSheet()) { closeTopSheet(); return; }
+  if (isReaderOpen()) { closeReader(); return; }
+  if (state.tab !== 'shelf') { switchTab('shelf'); return; }
+  if (state.managing) {
+    state.managing = false; state.selected.clear();
+    renderGrid(); renderManageBar(); renderStat();
+    return;
+  }
+  const app = getNativeApp();
+  if (app && typeof app.exitApp === 'function') { try { app.exitApp(); } catch { /* ignore */ } }
+}
+function setupNativeShell() {
+  if (!IS_NATIVE) return;
+  const app = getNativeApp();
+  if (app && typeof app.addListener === 'function') {
+    try { app.addListener('backButton', () => handleBack()); } catch { /* 没有 App 插件时忽略 */ }
+  }
+  // 外链统一交给系统浏览器，避免在 WebView 内打开 GitHub
+  document.addEventListener('click', (e) => {
+    const a = e.target && e.target.closest && e.target.closest('a[href]');
+    if (!a) return;
+    const href = a.getAttribute('href') || '';
+    if (!/^https?:\/\//i.test(href)) return;
+    e.preventDefault();
+    openExternal(href);
+  });
 }
 
 async function boot() {
@@ -283,6 +315,7 @@ async function boot() {
   injectIcons();
   applyLayout();
   wireEvents();
+  setupNativeShell();
   buildSettings();
   renderTabs();
 
@@ -334,6 +367,7 @@ async function boot() {
   // 调试 / 自动化测试入口
   window.YY = {
     state, refreshGH, openBook, allBooks, filteredBooks, switchTab, reloadLocal, renderAll,
+    native: IS_NATIVE, back: handleBack,
     applyLayout, setLayoutPref, layout: () => ({ pref: layoutPref(), effective: document.documentElement.dataset.layout }),
     sync: { now: () => syncNow(), status: getSyncStatus, cfg: getSyncCfg, setCfg: (p) => setSyncCfg(p), path: statePath },
     cache: {
@@ -365,6 +399,10 @@ async function boot() {
     },
     publish: (books) => publishBooks(books),
   };
+  // 应用内更新（APK 阶段接入 updater.js 后由它挂在 window.Updater；H5 下不存在则跳过）
+  try {
+    if (window.Updater && typeof window.Updater.init === 'function') window.Updater.init();
+  } catch { /* 更新模块失败不影响阅读 */ }
 }
 
 async function reloadLocal() {
@@ -379,15 +417,25 @@ async function reloadLocal() {
 }
 
 // ---------- GitHub 书库 ----------
-function refreshGH({ silent = false } = {}) {
-  if (ghPromise) return ghPromise;
+function refreshGH({ silent = false, force = false, expectTree = '' } = {}) {
+  if (ghPromise) {
+    if (!force) return ghPromise;
+    // 强制刷新：先等上一次（可能读到提交前旧数据的）请求结束，再重新发起
+    return ghPromise.catch(() => {}).then(() => refreshGH({ silent, force: true, expectTree }));
+  }
   state.ghStatus = 'loading';
   if (!silent) { renderBanner(); renderRefreshBtn(); }
   ghPromise = (async () => {
     try {
       const cfg = getGH();
       if (!cfg.owner || !cfg.repo) throw new Error('还没有配置 GitHub 仓库');
-      const { items, truncated, msgFiles } = await GH.listShelf(cfg, { user: state.user });
+      let shelf = await GH.listShelf(cfg, { user: state.user });
+      // 刚提交完的一瞬间，GitHub 目录树接口偶尔会短暂返回旧树：给出期望的树 SHA 时校验并重试几次
+      for (let i = 1; expectTree && shelf.treeSha && shelf.treeSha !== expectTree && i <= 5; i++) {
+        await sleep(350 * i);
+        shelf = await GH.listShelf(cfg, { user: state.user });
+      }
+      const { items, truncated, msgFiles } = shelf;
       state.gh = items.map(toBookFromGh);
       state.ghStatus = 'ok';
       state.ghError = '';
@@ -411,9 +459,9 @@ function refreshGH({ silent = false } = {}) {
   return ghPromise;
 }
 
-async function refreshAfterChange() {
+async function refreshAfterChange({ expectTree = '' } = {}) {
   await reloadLocal();
-  await refreshGH({ silent: true });
+  await refreshGH({ silent: true, force: true, expectTree });
   await refreshCacheKeys(false);
   renderAll();
   updateSettingsLive();
@@ -522,7 +570,7 @@ function openUserDialog({ firstRun = false } = {}) {
           toast(old ? `用户名已改为「${raw}」` : `欢迎，${raw}！`);
           if (res.movedFiles || res.movedState) toast(`已迁移个人上传区 ${res.movedFiles} 个文件${res.movedState ? ' 与同步进度' : ''}`);
           if (old) toast('其他设备请也在设置里改成新名字，才能继续同步');
-          await refreshAfterChange();
+          await refreshAfterChange({ expectTree: res.treeSha });
           if (cfg.token && getSyncCfg().enabled) syncNow().catch(() => {});
         } else {
           setUser(raw);
@@ -545,10 +593,10 @@ function openUserDialog({ firstRun = false } = {}) {
     });
     const body = h('div', { class: 'ui-dialog user-dialog' },
       h('div', { class: 'ui-dialog-msg', text: firstRun
-        ? '先给自己取个名字：它会作为你的个人上传区目录（books/_users/<名字>/）和阅读进度的同步空间（.reader/<名字>/state.json）。以后可以在「设置 → 用户」里修改。'
+        ? '先取个名字吧：它会用来保存你上传的书、同步阅读进度，也是分享时的署名。以后可在「设置 → 用户」里修改。'
         : '修改用户名会同时迁移你的个人上传区和同步进度；其他设备也需要改成新名字。' }),
       h('label', { class: 'ui-label', text: '用户名' }), input,
-      h('div', { class: 'ui-hint', text: '2–24 个字符，可用中英文、数字、_ 和 -，不能以 _ 开头；同名会被占用。填写了 Token 时会到仓库注册表里查重。' }),
+      h('div', { class: 'ui-hint', text: '2–24 个字符，可用中英文、数字、_ 和 -，不能以 _ 开头；不能和已有用户重名。' }),
       err,
       h('div', { class: 'ui-dialog-actions' }, skipBtn, okBtn),
     );
@@ -561,17 +609,14 @@ function renderUserUi() {
   if (!setUi.userNowEl) return;
   const u = state.user;
   setUi.userNowEl.textContent = u
-    ? `当前用户：${u} · 个人上传区 books/${personalDir(u)}/ · 同步空间 .reader/${u}/state.json`
-    : '尚未设置用户名：上传、同步和分享前需要先设置。';
+    ? `当前用户：${u} · 个人上传区 books/${personalDir(u)}/`
+    : '还没有设置用户名';
   if (setUi.userBtn) setUi.userBtn.querySelector('span').textContent = u ? '修改用户名' : '设置用户名';
   if (setUi.userListEl) {
     setUi.userListEl.innerHTML = '';
     const users = Object.entries((state.registry && state.registry.users) || {})
       .sort((a, b) => (Number(a[1].createdAt) || 0) - (Number(b[1].createdAt) || 0));
-    if (!users.length) {
-      setUi.userListEl.appendChild(h('div', { class: 'set-meta', text: getGH().token ? '仓库里还没有注册用户（保存用户名后会写入 .reader/_users.json）' : '填写 Token 并保存用户名后会写入仓库注册表 .reader/_users.json' }));
-      return;
-    }
+    if (!users.length) return;
     setUi.userListEl.appendChild(h('div', { class: 'rset-label', text: `已注册用户（${users.length}）` }));
     users.forEach(([name, info]) => {
       const joined = Number(info.createdAt) ? new Date(info.createdAt) : null;
@@ -604,7 +649,8 @@ function updateMsgBadge() {
     const b = els.sideMsgs.querySelector('.side-n');
     if (b) { b.hidden = n === 0; b.textContent = String(n); }
   }
-  if (els.btnMsgs) els.btnMsgs.title = n ? `消息（${n} 条未读）` : '消息';
+  if (els.btnMsgs) { els.btnMsgs.hidden = !state.user; els.btnMsgs.title = n ? `消息（${n} 条未读）` : '消息'; }
+  if (els.sideMsgs) els.sideMsgs.hidden = !state.user;
 }
 
 let msgListBox = null;
@@ -705,9 +751,40 @@ async function openSharedBook(m) {
 }
 
 // ---------- 操作记录与撤销 ----------
+/** 把提交里的操作说明（含原始路径）转成用户能一眼看懂的标题 */
+function prettyOpTitle(firstLine) {
+  const line = String(firstLine || '').trim();
+  const titleOf = (p) => bookTitle(basename(String(p || '')));
+  const folderOf = (p) => {
+    const d = dirname(String(p || ''));
+    return d ? `「${d.split('/').pop()}」` : '根目录';
+  };
+  let m;
+  if ((m = /^撤销：(.+)$/.exec(line))) return `撤销了：${prettyOpTitle(m[1])}`;
+  if ((m = /^上传：(.+)$/.exec(line))) return `上传了《${titleOf(m[1])}》`;
+  if ((m = /^删除：(.+)$/.exec(line))) return `删除了《${titleOf(m[1])}》`;
+  if ((m = /^发布：(.+?)\s*→\s*(.+)$/.exec(line))) return `发布了《${titleOf(m[2])}》`;
+  if ((m = /^重命名：(.+?)\s*→\s*(.+)$/.exec(line))) return `把《${titleOf(m[1])}》改名为《${titleOf(m[2])}》`;
+  if ((m = /^移动：(.+?)\s*→\s*(.+)$/.exec(line))) return `把《${titleOf(m[1])}》移到${folderOf(m[2])}`;
+  return line;
+}
+
+/** 操作记录按自然日分组：今天 / 昨天 / 12月26日 / 2025年12月26日 */
+function opDayLabel(iso) {
+  if (!iso) return '较早';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '较早';
+  const now = new Date();
+  const same = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  if (same(d, now)) return '今天';
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  if (same(d, y)) return '昨天';
+  return `${d.getFullYear() === now.getFullYear() ? '' : d.getFullYear() + '年'}${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
 function openHistorySheet() {
   const body = h('div', { class: 'hist-wrap', id: 'hist-list' });
-  openSheet({ title: '最近操作', subtitle: '上传、发布、改名、移动、删除各是一次提交 · 撤销会生成一个新提交', body, className: 'hist-sheet' });
+  openSheet({ title: '最近操作', subtitle: '最近 20 条书库改动 · 撤销会生成一次新提交', body, className: 'hist-sheet' });
   renderHistoryList(body);
 }
 
@@ -723,15 +800,29 @@ async function renderHistoryList(body) {
       body.appendChild(h('div', { class: 'hist-empty', text: '还没有可撤销的操作。上传、发布、重命名、移动、删除之后，这里会出现对应记录。' }));
       return;
     }
+    let lastDay = '';
     ops.forEach((op) => {
       const when = op.date ? formatRelTime(new Date(op.date).getTime()) : '';
-      const filesTxt = op.files.slice(0, 2).map((f) => basename(f.filename)).join('、') + (op.files.length > 2 ? ` 等 ${op.files.length} 个文件` : '');
+      const title = prettyOpTitle(op.firstLine);
+      const day = opDayLabel(op.date);
+      if (day !== lastDay) {
+        lastDay = day;
+        body.appendChild(h('div', { class: 'hist-day', text: day }));
+      }
+      const dirs = Array.from(new Set(op.files.map((f) => dirname(f.filename)).filter(Boolean)));
+      const place = dirs.length === 1 ? dirs[0].split('/').pop() : '';
+      const meta = [
+        op.user || op.author || '未知',
+        when,
+        place ? `目录 · ${place}` : '',
+        op.files.length > 1 ? `${op.files.length} 个文件` : '',
+      ].filter(Boolean).join(' · ');
       body.appendChild(h('div', { class: 'hist-row', dataset: { sha: op.sha } },
         h('div', { class: 'hist-main' },
-          h('div', { class: 'hist-msg', text: op.firstLine }),
-          h('div', { class: 'hist-meta', text: `${op.user || op.author || '未知'} · ${when} · ${filesTxt}` }),
+          h('div', { class: 'hist-msg', text: title }),
+          h('div', { class: 'hist-meta', text: meta }),
         ),
-        h('button', { class: 'btn soft hist-undo', type: 'button', text: '撤销', onclick: () => doUndo(op, () => renderHistoryList(body)) }),
+        h('button', { class: 'btn ghost hist-undo', type: 'button', text: '撤销', onclick: () => doUndo(op, () => renderHistoryList(body)) }),
       ));
     });
   } catch (e) {
@@ -743,7 +834,7 @@ async function renderHistoryList(body) {
 async function doUndo(op, rerender) {
   const ok = await confirmDialog({
     title: '撤销这次操作？',
-    message: `「${op.firstLine}」\n\n会生成一个新的提交反向应用这次改动：恢复被删 / 被改的文件、移除新增的文件。如果其中某些文件后来又被改过，会自动跳过并告诉你。`,
+    message: `「${prettyOpTitle(op.firstLine)}」\n\n会生成一个新的提交反向应用这次改动：恢复被删 / 被改的文件、移除新增的文件。如果其中某些文件后来又被改过，会自动跳过并告诉你。`,
     confirmText: '撤销', cancelText: '取消', iconName: 'history',
   });
   if (!ok) return;
@@ -791,7 +882,12 @@ function renderAll() {
 }
 
 function brandSubText() {
-  return state.tab === 'settings' ? '设置与书库连接' : (allBooks().length ? `${allBooks().length} 本书 · ${state.gh.length} 本在 GitHub` : '我的随身书架');
+  if (state.tab === 'settings') return '书库连接 · 账号同步 · 阅读与存储';
+  const total = allBooks().length;
+  if (!total) return '我的随身书架';
+  const gh = state.gh.filter((b) => !b.personal).length;
+  const mine = state.gh.filter((b) => b.personal).length;
+  return [`${total} 本书`, gh ? `书库 ${gh}` : '', mine ? `我的上传 ${mine}` : ''].filter(Boolean).join(' · ');
 }
 
 function renderTabs() {
@@ -901,15 +997,10 @@ function renderBanner() {
     ));
   }
   if (!state.user) {
-    box.appendChild(h('div', { class: 'banner info', id: 'user-banner' },
-      h('span', { class: 'banner-ic', html: icon('user', 18) }),
-      h('div', { class: 'banner-body' },
-        h('div', { class: 'banner-title', text: '还没有设置用户名' }),
-        h('div', { class: 'banner-text', text: '上传、同步和分享前需要先取一个名字：它会作为你的个人上传区（books/_users/<名字>/）和同步空间。' }),
-      ),
-      h('div', { class: 'banner-actions' },
-        h('button', { class: 'link-btn strong', type: 'button', text: '立即设置', onclick: () => openUserDialog({ firstRun: false }) }),
-      ),
+    box.appendChild(h('div', { class: 'banner info banner-compact', id: 'user-banner' },
+      h('span', { class: 'banner-ic', html: icon('user', 17) }),
+      h('div', { class: 'banner-body' }, h('div', { class: 'banner-text', text: '设个名字，就能上传、同步和分享' })),
+      h('button', { class: 'link-btn strong', type: 'button', text: '立即设置', onclick: () => openUserDialog({ firstRun: false }) }),
     ));
   }
 }
@@ -954,16 +1045,17 @@ function renderControls() {
   const ghCount = state.gh.filter((b) => !b.personal).length;
   const mineCount = state.gh.filter((b) => b.personal).length;
   const localCount = state.local.length;
+  if (state.source === 'mine' && mineCount === 0) state.source = 'all';
   sc.appendChild(chip('全部', state.source === 'all', ghCount + mineCount + localCount, () => setSource('all'), 'all'));
   sc.appendChild(chip('GitHub', state.source === 'github', ghCount, () => setSource('github'), 'github'));
-  sc.appendChild(chip('我的上传', state.source === 'mine', mineCount, () => setSource('mine'), 'mine'));
+  if (mineCount > 0) sc.appendChild(chip('我的上传', state.source === 'mine', mineCount, () => setSource('mine'), 'mine'));
   sc.appendChild(chip('本机', state.source === 'local', localCount, () => setSource('local'), 'local'));
-  // 目录
+  // 目录：只有一个目录且未筛选时不占一行
   const fc = els.folderChips;
   fc.innerHTML = '';
   const folders = foldersForChips();
   if (state.folder !== 'all' && !folders.includes(state.folder)) state.folder = 'all';
-  if (!folders.length) { fc.hidden = true; return; }
+  if (!folders.length || (folders.length === 1 && state.folder === 'all')) { fc.hidden = true; return; }
   fc.hidden = false;
   fc.appendChild(chip('全部目录', state.folder === 'all', null, () => setFolder('all'), 'all'));
   folders.forEach((f) => {
@@ -976,13 +1068,10 @@ function renderControls() {
 
 function renderStat() {
   const total = allBooks().length, list = filteredBooks().length;
-  const gh = state.gh.filter((b) => !b.personal).length;
-  const mine = state.gh.filter((b) => b.personal).length;
-  const local = state.local.length;
   let text;
   if (state.managing) text = `已选 ${state.selected.size} 本 · 点封面勾选`;
   else if (state.ghStatus === 'loading' && total === 0) text = '正在同步 GitHub 书库…';
-  else text = `共 ${total} 本 · GitHub ${gh}${mine ? ` · 我的上传 ${mine}` : ''} · 本机 ${local}${list !== total ? ` · 当前显示 ${list} 本` : ''}`;
+  else text = `共 ${total} 本${list !== total ? ` · 显示 ${list} 本` : ''}`;
   els.shelfStat.innerHTML = '';
   els.shelfStat.appendChild(h('span', { class: 'stat-text', text }));
   els.shelfStat.appendChild(h('button', {
@@ -998,10 +1087,11 @@ function renderStat() {
 }
 
 function coverEl(book, { mini = false } = {}) {
-  const pal = coverPalette(book.title + '|' + book.name);
+  const seed = book.title + '|' + book.name;
+  const pal = coverPalette(seed);
   const len = (book.title || '').length;
   const sizeCls = len <= 4 ? 's' : len <= 9 ? 'm' : 'l';
-  return h('div', { class: `cover ${mini ? 'mini' : ''} size-${sizeCls}`, style: { background: `linear-gradient(155deg, ${pal.from}, ${pal.to})` }, 'aria-hidden': 'true' },
+  return h('div', { class: `cover ${mini ? 'mini' : ''} size-${sizeCls} cv${coverVariant(seed)}`, style: { background: `linear-gradient(155deg, ${pal.from}, ${pal.to})` }, 'aria-hidden': 'true' },
     h('i', { class: 'cover-spine' }),
     h('div', { class: 'cover-title', text: book.title }),
     h('div', { class: 'cover-foot' },
@@ -1348,15 +1438,16 @@ async function deleteBooks(books) {
 // ---------- 添加 / 导入 / 上传 ----------
 async function showAddSheet() {
   const cfg = getGH();
-  const choice = await actionSheet({
-    title: '添加书籍',
-    subtitle: '本机文件保存在当前设备；上传会提交到 GitHub 仓库，默认存进你的个人上传区',
-    actions: [
-      { label: '导入本机文件', icon: 'import', value: 'local', hint: '可选多个文件，存入本机书架' },
-      { label: '导入本机文件夹', icon: 'folder-down', value: 'folder', hint: '保留文件夹里的子目录结构' },
-      { label: '上传到 GitHub 书库', icon: 'cloud-up', value: 'upload', hint: cfg.token ? `默认存入 books/${state.user ? personalDir(state.user) + '/' : '_users/<用户名>/'}，也可选公用书库` : '需要先在「设置」填写 GitHub Token' },
-    ],
+  const actions = [
+    { label: '导入本机文件', icon: 'import', value: 'local', hint: '可选多个文件，存入本机书架' },
+  ];
+  // 文件夹导入依赖 webkitdirectory，Android WebView 不支持，原生壳里不提供
+  if (!IS_NATIVE) actions.push({ label: '导入本机文件夹', icon: 'folder-down', value: 'folder', hint: '保留文件夹里的子目录结构' });
+  actions.push({
+    label: '上传到 GitHub 书库', icon: 'cloud-up', value: 'upload',
+    hint: cfg.token ? '存入我的上传区，也可选公用书库' : '需要先在「设置」填写 GitHub Token',
   });
+  const choice = await actionSheet({ title: '添加书籍', subtitle: '本机文件保存在这台设备；上传会提交到 GitHub 书库', actions });
   if (choice === 'local') els.fileLocal.click();
   else if (choice === 'folder') els.fileFolder.click();
   else if (choice === 'upload') pickUploadFiles();
@@ -1777,7 +1868,7 @@ function shareTargetDialog(book, others) {
       allRow, userList,
       h('div', { class: 'ui-label', text: '附言' }), noteIn,
       h('div', { class: 'sh-count-row' }, countEl),
-      h('div', { class: 'sh-vis' }, h('span', { class: 'sh-vis-ic', html: icon('info', 15) }), h('span', { text: '能读这个仓库的人都能看到这条消息和这本书（消息存放在 .reader/_msg/，60 天后自动不再显示）。' })),
+      h('div', { class: 'sh-vis' }, h('span', { class: 'sh-vis-ic', html: icon('info', 15) }), h('span', { text: '能读这个书库的人都能看到这条消息和这本书，60 天后自动不再显示。' })),
       errEl,
       h('div', { class: 'ui-dialog-actions' },
         h('button', { class: 'btn ghost', type: 'button', text: '取消', onclick: () => finish(null) }),
@@ -1792,7 +1883,7 @@ async function shareBook(book) {
   const cfg = getGH();
   if (!cfg.owner || !cfg.repo) { toast('请先在「设置」填写 GitHub 仓库'); switchTab('settings'); return; }
   if (!cfg.token) {
-    const go = await confirmDialog({ title: '需要 GitHub Token', message: '分享图书会把一条消息写进仓库（.reader/_msg/），需要先在「设置」里填写 Token。', confirmText: '去设置', cancelText: '取消' });
+    const go = await confirmDialog({ title: '需要 GitHub Token', message: '分享图书会把一条分享消息写进书库，需要先在「设置」里填写 Token。', confirmText: '去设置', cancelText: '取消' });
     if (go) switchTab('settings');
     return;
   }
@@ -1804,7 +1895,7 @@ async function shareBook(book) {
   if (book.source === 'local') {
     const go = await confirmDialog({
       title: '先上传再分享',
-      message: `《${book.title}》现在只在本机。分享前会先把它上传到你的个人上传区（books/${personalDir(state.user)}/），再发消息给对方。`,
+      message: `《${book.title}》现在只在本机。分享前会先把它上传到你的个人上传区，再发消息给对方。`,
       confirmText: '上传并分享', cancelText: '取消',
     });
     if (!go) return;
@@ -1862,14 +1953,15 @@ function buildSettings() {
   const page = els.settingsPage;
   page.innerHTML = '';
   const cfg = getGH();
+  const builtin = hasBuiltinToken();
   let prefs = getPrefs();
 
-  // ---- GitHub 书库 ----
+  // ======== 1) 书库连接 ========
   const ownerIn = inputEl('text', cfg.owner, '例如 OblivionCH');
   const repoIn = inputEl('text', cfg.repo, '例如 yunyu-reader');
   const branchIn = inputEl('text', cfg.branch, 'main');
   const dirIn = inputEl('text', cfg.dir, 'books');
-  const tokenIn = inputEl('password', cfg.token, 'github_pat_… 或 ghp_…（只保存在本机）');
+  const tokenIn = inputEl('password', cfg.token, 'github_pat_…');
   tokenIn.classList.add('mono');
   const eyeBtn = h('button', { class: 'in-eye', type: 'button', 'aria-label': '显示或隐藏 Token', html: icon('eye', 18) });
   eyeBtn.addEventListener('click', () => {
@@ -1884,14 +1976,20 @@ function buildSettings() {
   openBtn.addEventListener('click', () => {
     const c = normalizeGH({ owner: ownerIn.value, repo: repoIn.value, branch: branchIn.value, dir: dirIn.value });
     if (!c.owner || !c.repo) { toast('请先填写仓库所有者与仓库名'); return; }
-    window.open(GH.repoWebUrl(c), '_blank', 'noopener');
+    openExternal(GH.repoWebUrl(c));
   });
 
   async function saveAndTest() {
-    const next = normalizeGH({ owner: ownerIn.value, repo: repoIn.value, branch: branchIn.value || 'main', dir: dirIn.value || 'books', token: tokenIn.value });
+    const typedToken = tokenIn.value.trim();
+    const builtinTok = builtin ? getBuiltinToken() : '';
+    // 内置 Token 原样保留或清空时都继续用内置值，不把内置凭据写进 localStorage
+    const keepBuiltin = !!builtin && (!typedToken || typedToken === builtinTok);
+    const effectiveToken = keepBuiltin ? builtinTok : typedToken;
+    const saved = normalizeGH({ owner: ownerIn.value, repo: repoIn.value, branch: branchIn.value || 'main', dir: dirIn.value || 'books', token: keepBuiltin ? '' : typedToken });
+    const next = normalizeGH({ ...saved, token: effectiveToken });
     if (!next.owner || !next.repo) { settingsStatus = { kind: 'err', text: '请填写仓库所有者与仓库名' }; renderSettingsStatus(); return; }
     if (/[\s]/.test(next.owner) || /[\s]/.test(next.repo)) { settingsStatus = { kind: 'err', text: '所有者与仓库名不能包含空格' }; renderSettingsStatus(); return; }
-    setGH(next);
+    setGH(saved);
     ownerIn.value = next.owner; repoIn.value = next.repo; branchIn.value = next.branch; dirIn.value = next.dir; tokenIn.value = next.token;
     settingsStatus = { kind: 'info', text: '正在测试连接…' };
     renderSettingsStatus();
@@ -1919,50 +2017,67 @@ function buildSettings() {
       saveBtn.disabled = false;
       renderSettingsStatus();
       updateSettingsLive();
+      if (libSubEl) libSubEl.textContent = libSubText();
+      if (libNameEl) libNameEl.textContent = libNameText();
     }
   }
   saveBtn.addEventListener('click', saveAndTest);
   tokenIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') saveAndTest(); });
 
-  page.appendChild(h('section', { class: 'card set-card' },
-    h('div', { class: 'ctitle' }, 'GitHub 书库', h('small', { text: '书单目录 · 不打包进软件' })),
-    h('p', { class: 'set-desc', text: '书都放在仓库的专用目录里：文件在哪个子目录，书就归在哪个目录。公开仓库不填 Token 也能读书架；上传、重命名、移动、删除需要 Token。' }),
+  // 内置默认 Token 时：默认只显示一行连接状态，仓库地址 / Token 等收进「高级设置」
+  const libNameText = () => `${getGH().owner}/${getGH().repo}`;
+  const libSubText = () => {
+    const c = getGH();
+    return `${c.branch} 分支 · ${c.dir}/ · ${hasCustomToken() ? '使用自定义 Token' : '使用内置默认 Token'}`;
+  };
+  const libNameEl = builtin ? h('div', { class: 'lib-name', text: libNameText() }) : null;
+  const libSubEl = builtin ? h('div', { class: 'lib-sub', text: libSubText() }) : null;
+  const libSummary = builtin
+    ? h('div', { class: 'lib-summary', id: 'set-lib-summary' }, h('span', { class: 'lib-dot' }), h('div', { class: 'lib-info' }, libNameEl, libSubEl))
+    : null;
+  const advWrap = h('div', { class: 'set-adv', id: 'set-adv' },
     h('div', { class: 'set-grid' },
       field('仓库所有者', ownerIn), field('仓库名', repoIn),
       field('分支', branchIn), field('书库目录', dirIn),
     ),
     field('GitHub Token（可选）', h('div', { class: 'in-wrap' }, tokenIn, eyeBtn)),
-    hasBuiltinToken()
-      ? h('p', { class: 'set-hint', text: '当前 APK 已内置默认 Token（上方已预填）：保持原样或清空都使用它；填入自己的 Token 可覆盖。' })
-      : null,
-    h('p', { class: 'set-hint' }, '建议用 Fine-grained Token：只勾选本仓库，权限只需 Contents: Read and write。Token 仅保存在本机；换设备或清站点数据后需重填。 ', h('a', { href: 'https://github.com/settings/tokens?type=beta', target: '_blank', rel: 'noopener', text: '去 GitHub 创建 →' })),
+    h('p', { class: 'set-hint' }, builtin
+      ? '已内置默认 Token，无需填写；填入自己的 Token 可覆盖。'
+      : '公开仓库不填 Token 也能读；上传、改名、删除需要 Token（建议 Fine-grained，只勾选本仓库，Contents 读写即可）。Token 只保存在本机。 '),
+    builtin ? null : h('p', { class: 'set-hint' }, h('a', { href: 'https://github.com/settings/tokens?type=beta', target: '_blank', rel: 'noopener', text: '去 GitHub 创建 Token →' })),
+  );
+  let advOpen = !builtin;
+  const advToggle = builtin
+    ? h('button', { class: 'set-more', id: 'set-adv-toggle', type: 'button', 'aria-expanded': 'false', text: '高级设置' })
+    : null;
+  function setAdv(open) {
+    advOpen = open;
+    advWrap.hidden = !open;
+    if (advToggle) {
+      advToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      advToggle.textContent = open ? '收起高级设置' : '高级设置';
+    }
+    saveBtn.querySelector('span').textContent = open ? '保存并测试连接' : '测试连接';
+  }
+  if (advToggle) advToggle.addEventListener('click', () => setAdv(!advOpen));
+  setAdv(advOpen);
+
+  page.appendChild(h('section', { class: 'card set-card' },
+    h('div', { class: 'ctitle' }, '书库连接', h('small', { text: '书库在 GitHub · 书本不进安装包' })),
+    libSummary,
+    h('p', { class: 'set-desc', text: '把书放进仓库的书库目录，就会出现在书架；子目录就是书架里的目录。' }),
+    advWrap,
     h('div', { class: 'set-actions' }, saveBtn, openBtn),
+    advToggle,
     statusEl, metaEl,
   ));
 
-  // ---- 用户（= 个人上传区 = 同步空间 = 消息身份） ----
+  // ======== 2) 账号与同步（用户名 + 阅读进度/书签云同步） ========
   const userNowEl = h('div', { class: 'set-meta', id: 'set-user-now' });
   const userBtn = h('button', { class: 'btn primary', type: 'button', id: 'set-user-btn', html: icon('user', 17) + '<span>设置用户名</span>' });
   userBtn.addEventListener('click', () => openUserDialog({ firstRun: false }));
   const userListEl = h('div', { class: 'user-list', id: 'set-user-list' });
-  page.appendChild(h('section', { class: 'card set-card' },
-    h('div', { class: 'ctitle' }, '用户', h('small', { text: '个人上传区 · 同步空间 · 消息身份' })),
-    h('p', { class: 'set-desc', text: '用户名同时是你的个人上传区目录（books/_users/<用户名>/）、阅读进度的同步空间（.reader/<用户名>/state.json）和分享消息的署名。仓库对所有人可写可改、没有管理员，所有用户互相信任；设置或修改用户名时会在仓库注册表 .reader/_users.json 里查重（不区分大小写），改名会一并迁移个人上传区与同步进度。' }),
-    userNowEl,
-    h('div', { class: 'set-actions' }, userBtn),
-    userListEl,
-  ));
 
-  // ---- 操作记录与撤销 ----
-  const histBtn = h('button', { class: 'btn soft', type: 'button', id: 'set-history-btn', html: icon('history', 16) + '<span>查看操作记录</span>' });
-  histBtn.addEventListener('click', () => openHistorySheet());
-  page.appendChild(h('section', { class: 'card set-card' },
-    h('div', { class: 'ctitle' }, '操作记录与撤销', h('small', { text: '上传 · 发布 · 改名 · 移动 · 删除' })),
-    h('p', { class: 'set-desc', text: '每次上传、发布、重命名、移动、删除都是一次只改 books/ 的提交；这里列出最近 20 条，可一键撤销（生成反向的新提交，被后续改过的文件会跳过并列出）。同步进度、注册表与分享消息的提交不会列在这里。' }),
-    h('div', { class: 'set-actions' }, histBtn),
-  ));
-
-  // ---- 进度与书签云同步（按空间隔离，支持多人共用一个书库） ----
   let syncCfg = getSyncCfg();
   const curUser = getUser();
   const syncRow = h('div', { class: 'rset-chips', id: 'set-sync-enabled' });
@@ -1982,13 +2097,13 @@ function buildSettings() {
   const spaceIn = inputEl('text', syncCfg.space, 'default');
   spaceIn.id = 'set-sync-space';
   spaceIn.maxLength = 24;
-  if (curUser) { spaceIn.disabled = true; spaceIn.title = '同步空间跟随用户名（.reader/<用户名>/state.json）'; }
+  if (curUser) { spaceIn.disabled = true; spaceIn.title = '同步空间跟随用户名'; }
   const syncPathEl = h('div', { class: 'set-meta mono', id: 'set-sync-path' });
   const syncStatusEl = h('div', { class: 'set-meta', id: 'set-sync-status' });
   const syncSaveBtn = h('button', { class: 'btn primary', type: 'button', id: 'set-sync-save', html: icon('check', 17) + '<span>保存并立即同步</span>' });
   function syncPathText() {
     const sp = getUser() || ((spaceIn.value || '').trim());
-    return `同步文件：${statePath(isValidSpace(sp) ? sp : 'default')}（隐藏目录，不在书架显示、不进安装包）`;
+    return `同步文件：${statePath(isValidSpace(sp) ? sp : 'default')}`;
   }
   syncPathEl.textContent = syncPathText();
   spaceIn.addEventListener('input', () => { syncPathEl.textContent = syncPathText(); });
@@ -2004,66 +2119,24 @@ function buildSettings() {
     if (st && st.ok) toast(st.changed ? `已同步到 ${statePath(sp)}` : '已是最新，无需提交');
     else if (st && st.message) toast(`未同步：${st.message}`, { type: 'info', duration: 3800 });
   });
+
   page.appendChild(h('section', { class: 'card set-card' },
-    h('div', { class: 'ctitle' }, '进度与书签云同步', h('small', { text: '跨设备续读 · 多人按空间隔离' })),
-    h('p', { class: 'set-desc', text: '把 GitHub 书库里的书的阅读进度和书签存到仓库隐藏目录 .reader/<空间>/state.json（不在书架显示、不进安装包）。换设备后用同一仓库、同一用户名（= 同步空间）即可接着读；本机书架的进度只留在这台设备。' }),
-    h('div', { class: 'rset-label', text: '云同步' }), syncRow,
+    h('div', { class: 'ctitle' }, '账号与同步', h('small', { text: '个人上传区 · 阅读进度 · 书签' })),
+    userNowEl,
+    h('div', { class: 'set-actions' }, userBtn),
+    h('p', { class: 'set-hint', text: '名字用于我的上传区、进度同步和分享署名。改名会一并迁移；其他设备也需要改成新名字。' }),
+    userListEl,
+    h('div', { class: 'set-sub' }),
+    h('div', { class: 'set-subtitle', text: '阅读进度与书签' }),
+    h('div', { class: 'set-inline' }, h('span', { class: 'rset-label inline', text: '云同步' }), syncRow),
     field('同步空间', spaceIn),
-    h('p', { class: 'set-hint', text: curUser ? '已设置用户名：同步空间跟随用户名（.reader/<用户名>/state.json）。要换空间，请到上方「用户」里修改用户名，个人上传区与同步进度会一起迁移。' : '同一空间名 = 同一份进度。多人共用同一个书库时，每人用自己的用户名（或不同的空间名）各存一份进度，互不覆盖。需要 Token（Contents 读写权限），提交与上传共用仓库历史。' }),
+    h('p', { class: 'set-hint', text: curUser ? '同步空间跟随用户名。' : '同一个空间名共用一份进度；多人共用一个书库时，各用各的空间名，互不覆盖。' }),
     syncPathEl,
     h('div', { class: 'set-actions' }, syncSaveBtn),
     syncStatusEl,
   ));
 
-  // ---- 离线缓存 ----
-  const cacheRow = h('div', { class: 'rset-chips', id: 'set-cache-auto' });
-  const cacheBtns = [['on', '自动缓存'], ['off', '不自动缓存']].map(([v, label]) => {
-    const b = h('button', {
-      class: `chip ${((v === 'on') === (prefs.autoCache !== false)) ? 'active' : ''}`, type: 'button', text: label, dataset: { v },
-      onclick: () => {
-        prefs = setPrefs({ autoCache: v === 'on' });
-        cacheBtns.forEach(([vv, bb]) => bb.classList.toggle('active', (vv === 'on') === (prefs.autoCache !== false)));
-      },
-    });
-    cacheRow.appendChild(b);
-    return [v, b];
-  });
-  const cacheStatEl = h('div', { class: 'set-meta', id: 'set-cache-stats' });
-  const cacheClearBtn = h('button', { class: 'btn soft', type: 'button', id: 'set-cache-clear', html: icon('trash', 16) + '<span>清除全部离线缓存</span>' });
-  cacheClearBtn.addEventListener('click', async () => {
-    const ok = await confirmDialog({
-      title: '清除全部离线缓存？',
-      message: '只删除本机缓存的副本，GitHub 书库与本机书架不受影响；之后打开需要联网重新读取。',
-      confirmText: '清除', cancelText: '保留', danger: true, iconName: 'trash',
-    });
-    if (!ok) return;
-    try { await cacheClear(); await refreshCacheKeys(); toast('已清除全部离线缓存'); }
-    catch (e) { toast(`清除失败：${(e && e.message) || e}`, { type: 'error', duration: 3600 }); }
-  });
-  page.appendChild(h('section', { class: 'card set-card' },
-    h('div', { class: 'ctitle' }, '离线缓存', h('small', { text: '打开过的 GitHub 书自动留一份' })),
-    h('p', { class: 'set-desc', text: '自动缓存：打开 GitHub 书成功读取后，把副本存进本机（IndexedDB），下次优先读本地、断网也能打开；书架会标「离线」。单本超过 80 MB 不自动缓存，可在书的「⋯」菜单手动缓存或清除。' }),
-    h('div', { class: 'rset-label', text: '自动缓存' }), cacheRow,
-    cacheStatEl,
-    h('div', { class: 'set-actions' }, cacheClearBtn),
-  ));
-
-  // ---- 界面版式 ----
-  const layoutRow = h('div', { class: 'rset-chips layout-chips', id: 'set-layout-chips' });
-  const layoutBtns = LAYOUTS.map((l) => {
-    const b = h('button', { class: 'chip', type: 'button', text: l.name, dataset: { v: l.id }, title: l.hint, onclick: () => setLayoutPref(l.id) });
-    layoutRow.appendChild(b);
-    return [l.id, b];
-  });
-  const layoutNow = h('div', { class: 'set-meta', id: 'set-layout-now' });
-  page.appendChild(h('section', { class: 'card set-card' },
-    h('div', { class: 'ctitle' }, '界面版式', h('small', { text: '一套代码 · 三种形态' })),
-    h('p', { class: 'set-desc', text: '自动：窄屏（手机 / APK）用手机版式，宽屏（≥1024px）用桌面版式。手机版式在电脑上以手机框显示，便于测试手机 H5；桌面版式带左侧栏、多列书架和更宽的阅读区（翻页时可选双栏）。两种版式共用同一份本机书架、进度与书签。' }),
-    layoutRow,
-    layoutNow,
-  ));
-
-  // ---- 默认阅读偏好 ----
+  // ======== 3) 阅读与缓存（默认阅读偏好 + 离线缓存；H5 另有界面版式） ========
   const themeRow = h('div', { class: 'rset-themes settings-themes' });
   const themeBtns = THEMES.map((t) => {
     const b = h('button', { class: 'rset-theme', type: 'button', onclick: () => { prefs = setPrefs({ theme: t.id }); syncPrefsUi(); } },
@@ -2090,36 +2163,93 @@ function buildSettings() {
     flowBtns.forEach(([v, b]) => b.classList.toggle('active', v === prefs.flow));
   }
   syncPrefsUi();
-  page.appendChild(h('section', { class: 'card set-card' },
-    h('div', { class: 'ctitle' }, '默认阅读偏好', h('small', { text: '阅读时可在「界面」里随时调整' })),
-    h('div', { class: 'rset-label', text: '主题' }), themeRow,
+
+  const cacheRow = h('div', { class: 'rset-chips', id: 'set-cache-auto' });
+  const cacheBtns = [['on', '自动缓存'], ['off', '不自动缓存']].map(([v, label]) => {
+    const b = h('button', {
+      class: `chip ${((v === 'on') === (prefs.autoCache !== false)) ? 'active' : ''}`, type: 'button', text: label, dataset: { v },
+      onclick: () => {
+        prefs = setPrefs({ autoCache: v === 'on' });
+        cacheBtns.forEach(([vv, bb]) => bb.classList.toggle('active', (vv === 'on') === (prefs.autoCache !== false)));
+      },
+    });
+    cacheRow.appendChild(b);
+    return [v, b];
+  });
+  const cacheStatEl = h('div', { class: 'set-meta', id: 'set-cache-stats' });
+  const cacheClearBtn = h('button', { class: 'btn soft', type: 'button', id: 'set-cache-clear', html: icon('trash', 16) + '<span>清除全部离线缓存</span>' });
+  cacheClearBtn.addEventListener('click', async () => {
+    const ok = await confirmDialog({
+      title: '清除全部离线缓存？',
+      message: '只删除本机缓存的副本，GitHub 书库与本机书架不受影响；之后打开需要联网重新读取。',
+      confirmText: '清除', cancelText: '保留', danger: true, iconName: 'trash',
+    });
+    if (!ok) return;
+    try { await cacheClear(); await refreshCacheKeys(); toast('已清除全部离线缓存'); }
+    catch (e) { toast(`清除失败：${(e && e.message) || e}`, { type: 'error', duration: 3600 }); }
+  });
+
+  const readCard = h('section', { class: 'card set-card' },
+    h('div', { class: 'ctitle' }, '阅读与缓存', h('small', { text: '默认偏好 · 离线阅读' })),
+    h('div', { class: 'rset-label', text: '阅读主题' }), themeRow,
     h('div', { class: 'rset-row' }, h('span', { class: 'rset-label inline', text: '字号' }), fsMinus, fsVal, fsPlus),
-    h('div', { class: 'rset-label', text: 'TXT / EPUB 默认排版方式' }), flowRow,
-  ));
+    h('div', { class: 'rset-label', text: '翻页方式' }), flowRow,
+    h('div', { class: 'set-sub' }),
+    h('div', { class: 'set-subtitle', text: '离线缓存' }),
+    h('p', { class: 'set-desc slim', text: '打开过的 GitHub 书会自动存一份，断网也能读；单本超过 80 MB 不自动缓存。' }),
+    h('div', { class: 'set-inline' }, h('span', { class: 'rset-label inline', text: '自动缓存' }), cacheRow),
+    cacheStatEl,
+    h('div', { class: 'set-actions' }, cacheClearBtn),
+  );
+  // 界面版式只在 H5 浏览器里有意义：APK 恒为手机版式（且不存在桌面侧栏）
+  let layoutBtns = null;
+  let layoutNow = null;
+  if (!IS_NATIVE) {
+    const layoutRow = h('div', { class: 'rset-chips layout-chips', id: 'set-layout-chips' });
+    layoutBtns = LAYOUTS.map((l) => {
+      const b = h('button', { class: 'chip', type: 'button', text: l.name, dataset: { v: l.id }, title: l.hint, onclick: () => setLayoutPref(l.id) });
+      layoutRow.appendChild(b);
+      return [l.id, b];
+    });
+    layoutNow = h('div', { class: 'set-meta', id: 'set-layout-now' });
+    readCard.appendChild(h('div', { class: 'set-sub' }));
+    readCard.appendChild(h('div', { class: 'set-subtitle', text: '界面版式' }));
+    readCard.appendChild(layoutRow);
+    readCard.appendChild(layoutNow);
+  }
+  page.appendChild(readCard);
 
-  // ---- 存储 ----
+  // ======== 4) 记录、存储与关于 ========
+  const histBtn = h('button', { class: 'btn soft', type: 'button', id: 'set-history-btn', html: icon('history', 16) + '<span>查看操作记录</span>' });
+  histBtn.addEventListener('click', () => openHistorySheet());
   const storageEl = h('div', { class: 'set-storage', id: 'set-storage' });
-  page.appendChild(h('section', { class: 'card set-card' },
-    h('div', { class: 'ctitle' }, '存储说明', h('small', { text: '本机数据只在这台设备' })),
-    storageEl,
-    h('p', { class: 'set-hint', text: '清理浏览器站点数据会同时清空本机书架、阅读进度与书签（GitHub 书库不受影响）。落成 APK 后本机书会改存到应用专属目录。' }),
-  ));
-
-  // ---- 关于 ----
+  const techEl = h('div', { class: 'set-storage set-tech', id: 'set-tech' });
   page.appendChild(h('section', { class: 'card set-card about-card' },
+    h('div', { class: 'ctitle' }, '记录与数据', h('small', { text: '本机数据只在这台设备' })),
+    h('div', { class: 'set-actions' }, histBtn),
+    h('p', { class: 'set-hint', text: '上传、发布、改名、移动、删除都可一键撤销；同步进度与分享消息不算在内。' }),
+    storageEl,
+    h('details', { class: 'set-fold' },
+      h('summary', { text: '技术信息' }),
+      techEl,
+    ),
+    h('p', { class: 'set-hint', text: IS_NATIVE
+      ? '卸载应用或在系统设置里清除应用数据，会同时清空本机书架、阅读进度与书签；GitHub 书库不受影响。'
+      : '清除浏览器站点数据会同时清空本机书架、阅读进度与书签；GitHub 书库不受影响。' }),
+    h('div', { class: 'set-sub' }),
     h('div', { class: 'about-row' },
       h('div', { class: 'about-logo', html: brandMark(44) }),
       h('div', null,
         h('div', { class: 'about-name', text: '云屿读书' }),
-        h('div', { class: 'about-ver', text: `v${APP_VERSION} · H5 预览版` }),
+        h('div', { class: 'about-ver', text: `v${APP_VERSION} · ${IS_NATIVE ? 'Android 版' : 'H5 预览版'}` }),
       ),
     ),
-    h('p', { class: 'set-desc', text: '只做「读」这件事的阅读器：书库在 GitHub，书本不随安装包分发，也能读本机文件。' }),
+    h('p', { class: 'set-desc slim', text: '只做「读」这件事的阅读器：书库在 GitHub，书本不随安装包分发，也能读本机文件。' }),
     h('p', { class: 'set-hint' }, '代码与书库：', h('a', { href: REPO_URL, target: '_blank', rel: 'noopener', text: 'github.com/OblivionCH/yunyu-reader' })),
-    h('p', { class: 'set-hint', text: 'APK 打包、应用内检查更新与云屿软件中心上架将在后续阶段接入。' }),
+    h('div', { id: 'updater-body' }),
   ));
 
-  setUi = { statusEl, metaEl, storageEl, syncPrefsUi, layoutBtns, layoutNow, syncStatusEl, cacheStatEl, cacheClearBtn, userNowEl, userBtn, userListEl };
+  setUi = { statusEl, metaEl, storageEl, techEl, syncPrefsUi, layoutBtns, layoutNow, syncStatusEl, cacheStatEl, cacheClearBtn, userNowEl, userBtn, userListEl };
   renderSettingsStatus();
   updateSettingsLive();
   updateLayoutUi();
@@ -2151,13 +2281,15 @@ async function updateSettingsLive() {
   else setUi.metaEl.textContent = '尚未同步';
   updateSyncUi();
   renderUserUi();
+  // 应用内更新面板（APK 阶段接入 updater.js 后才有 window.Updater）
+  try { if (window.Updater && typeof window.Updater.render === 'function') window.Updater.render(); } catch { /* ignore */ }
   try {
     const size = state.local.reduce((s, b) => s + (b.size || 0), 0);
-    let est = '';
+    let used = '';
     try {
       if (navigator.storage && navigator.storage.estimate) {
         const e = await navigator.storage.estimate();
-        if (e && e.usage != null) est = ` · 站点已用约 ${formatBytes(e.usage)}`;
+        if (e && e.usage != null) used = formatBytes(e.usage);
       }
     } catch { /* ignore */ }
     let cs = { count: 0, size: 0 };
@@ -2168,19 +2300,27 @@ async function updateSettingsLive() {
         : '还没有离线缓存';
     }
     if (setUi.cacheClearBtn) setUi.cacheClearBtn.disabled = cs.count === 0;
-    setUi.storageEl.innerHTML = '';
+    // 普通用户只看三项；其余技术细节收在「技术信息」折叠里
     const rows = [
       ['本机书架', `${state.local.length} 本${size ? ' · ' + formatBytes(size) : ''}`],
-      ['本机书存放位置', '浏览器 IndexedDB（后续 APK 为应用专属目录）'],
       ['离线缓存', `${cs.count} 本${cs.size ? ' · ' + formatBytes(cs.size) : ''}`],
-      ['GitHub 书库', `${getGH().owner}/${getGH().repo} · ${getGH().dir}/`],
-      ['当前用户', state.user ? `${state.user} · 个人上传区 books/${personalDir(state.user)}/` : '未设置（上传、同步、分享前需先设置）'],
-      ['注册用户', `${Object.keys((state.registry && state.registry.users) || {}).length} 人 · 注册表 .reader/_users.json`],
-      ['分享消息', `${Object.keys(state.msgs || {}).length} 条已拉取 · 缓存于本机`],
-      ['阅读进度与书签', state.user ? `localStorage（本机；云同步空间 .reader/${state.user}/state.json）` : 'localStorage（本机；开启云同步后随 GitHub 同步）'],
     ];
-    if (est) rows.push(['站点数据', est.replace(' · ', '')]);
+    if (used) rows.push([IS_NATIVE ? '应用数据' : '数据占用', `${IS_NATIVE ? '已用约' : '站点已用约'} ${used}`]);
+    const techRows = [
+      ['本机书存放位置', IS_NATIVE ? '应用数据目录（IndexedDB）' : '浏览器 IndexedDB'],
+      ['GitHub 书库', `${getGH().owner}/${getGH().repo} · ${getGH().dir}/`],
+      ['当前用户', state.user ? `${state.user} · 个人上传区 books/${personalDir(state.user)}/` : '未设置'],
+      ['同步文件', state.user ? `.reader/${state.user}/state.json` : `默认空间 .reader/${getSyncCfg().space}/state.json`],
+      ['注册用户', `${Object.keys((state.registry && state.registry.users) || {}).length} 人 · .reader/_users.json`],
+      ['分享消息', `${Object.keys(state.msgs || {}).length} 条 · 缓存于本机`],
+      ['阅读进度与书签', IS_NATIVE ? '保存在本机应用数据' : '保存在本机浏览器存储（localStorage）'],
+    ];
+    setUi.storageEl.innerHTML = '';
     rows.forEach(([k, v]) => setUi.storageEl.appendChild(h('div', { class: 'kv' }, h('span', { class: 'kv-k', text: k }), h('span', { class: 'kv-v', text: v }))));
+    if (setUi.techEl) {
+      setUi.techEl.innerHTML = '';
+      techRows.forEach(([k, v]) => setUi.techEl.appendChild(h('div', { class: 'kv' }, h('span', { class: 'kv-k', text: k }), h('span', { class: 'kv-v', text: v }))));
+    }
   } catch { /* ignore */ }
 }
 

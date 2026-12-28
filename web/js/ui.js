@@ -19,9 +19,12 @@ export function toast(msg, { duration = 2400, type = 'info' } = {}) {
     toastBox = h('div', { class: 'ui-toasts', 'aria-live': 'polite' });
     document.body.appendChild(toastBox);
   }
+  // 只保留最新一条：多条叠放会盖住弹层按钮（尤其确认对话框）
+  toastBox.querySelectorAll('.ui-toast').forEach((n) => n.remove());
+  // 有弹层打开时移到屏幕顶部，避免遮住底部主按钮
+  toastBox.classList.toggle('top', hasOpenSheet());
   const el = h('div', { class: `ui-toast ${type}` }, msg);
   toastBox.appendChild(el);
-  while (toastBox.children.length > 3) toastBox.firstChild.remove();
   requestAnimationFrame(() => el.classList.add('show'));
   setTimeout(() => {
     el.classList.remove('show');

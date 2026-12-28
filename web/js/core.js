@@ -526,11 +526,17 @@ export function hashStr(s) {
 export const COVER_PALETTES = [
   ['#2f5d7c', '#4f8ea8'], ['#5b4a7a', '#8a6fa8'], ['#2f6b5e', '#5fa08b'], ['#7a4b3a', '#b07a5a'],
   ['#3d4e6b', '#6d84a8'], ['#6b5a2f', '#a8904f'], ['#4a3f5e', '#7a6a96'], ['#3f5c4a', '#6f9478'],
+  ['#35576a', '#5f8b9c'], ['#7b4453', '#b06f7e'], ['#4d5f3a', '#849866'], ['#5a4a3d', '#9a7f66'],
 ];
 
 export function coverPalette(seed) {
   const pal = COVER_PALETTES[hashStr(seed) % COVER_PALETTES.length];
   return { from: pal[0], to: pal[1] };
+}
+
+/** 封面装饰变体 0/1/2（圆与圆环的位置随书名变化，避免所有封面长得一样） */
+export function coverVariant(seed) {
+  return hashStr('v|' + String(seed || '')) % 3;
 }
 
 export function formatRelTime(ts) {
