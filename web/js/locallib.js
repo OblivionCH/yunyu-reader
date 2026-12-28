@@ -1,9 +1,13 @@
-// 云屿读书 · 本机书架（IndexedDB）：books 存元数据，files 存原始字节（Blob）
+// 云屿读书 · 本机书架与离线缓存（IndexedDB）：books 存元数据，files 存本机书字节，cache 存 GitHub 书的离线副本
 import { detectFormat, bookTitle, uid, uniqueName, sanitizeName, normalizeFolder } from './core.js';
 
 const DB_NAME = 'yunyu-reader';
-const DB_VER = 1;
+const DB_VER = 2;
 let dbPromise = null;
+
+/** 离线缓存上限：单本自动缓存上限 80 MB；缓存总量超过 400 MB 时按缓存时间淘汰最旧的 */
+export const CACHE_AUTO_MAX = 80 * 1024 * 1024;
+export const CACHE_MAX_TOTAL = 400 * 1024 * 1024;
 
 function openDB() {
   if (dbPromise) return dbPromise;
@@ -14,6 +18,7 @@ function openDB() {
       const db = req.result;
       if (!db.objectStoreNames.contains('books')) db.createObjectStore('books', { keyPath: 'id' });
       if (!db.objectStoreNames.contains('files')) db.createObjectStore('files', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('cache')) db.createObjectStore('cache', { keyPath: 'key' });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error || new Error('打开本机数据库失败'));
@@ -144,4 +149,94 @@ export async function localStats() {
   const all = await reqP(tx.objectStore('books').getAll());
   const size = all.reduce((s, m) => s + (m.size || 0), 0);
   return { count: all.length, size };
+}
+
+// ---------- 离线缓存（GitHub 书的原始字节副本，key = gh:<相对路径>） ----------
+export async function cacheGet(key) {
+  const db = await openDB();
+  const tx = db.transaction('cache', 'readonly');
+  const rec = await reqP(tx.objectStore('cache').get(key));
+  return rec || null;
+}
+
+export async function cachePut(rec) {
+  if (!rec || !rec.key || !rec.blob) throw new Error('缓存记录不完整');
+  const db = await openDB();
+  const item = {
+    key: rec.key,
+    path: rec.path || '',
+    name: rec.name || '',
+    sha: rec.sha || '',
+    size: Number(rec.size) || rec.blob.size || 0,
+    cachedAt: rec.cachedAt || Date.now(),
+    blob: rec.blob,
+  };
+  const tx = db.transaction('cache', 'readwrite');
+  tx.objectStore('cache').put(item);
+  await txDone(tx);
+  try { await cacheEvict(CACHE_MAX_TOTAL); } catch { /* ignore */ }
+  return item;
+}
+
+async function cacheEvict(maxBytes) {
+  const db = await openDB();
+  const tx = db.transaction('cache', 'readonly');
+  const all = await reqP(tx.objectStore('cache').getAll());
+  let total = all.reduce((s, r) => s + (r.size || 0), 0);
+  if (total <= maxBytes) return 0;
+  const sorted = all.slice().sort((a, b) => (a.cachedAt || 0) - (b.cachedAt || 0));
+  const del = [];
+  for (const r of sorted) {
+    if (total <= maxBytes) break;
+    del.push(r.key);
+    total -= r.size || 0;
+  }
+  if (del.length) {
+    const tx2 = db.transaction('cache', 'readwrite');
+    const st = tx2.objectStore('cache');
+    for (const k of del) st.delete(k);
+    await txDone(tx2);
+  }
+  return del.length;
+}
+
+export async function cacheDelete(key) {
+  const db = await openDB();
+  const tx = db.transaction('cache', 'readwrite');
+  tx.objectStore('cache').delete(key);
+  await txDone(tx);
+}
+
+export async function cacheMove(oldKey, newKey) {
+  if (!oldKey || !newKey || oldKey === newKey) return false;
+  const rec = await cacheGet(oldKey);
+  if (!rec) return false;
+  const db = await openDB();
+  const tx = db.transaction('cache', 'readwrite');
+  const st = tx.objectStore('cache');
+  st.put({ ...rec, key: newKey });
+  st.delete(oldKey);
+  await txDone(tx);
+  return true;
+}
+
+export async function cacheKeys() {
+  const db = await openDB();
+  const tx = db.transaction('cache', 'readonly');
+  const keys = await reqP(tx.objectStore('cache').getAllKeys());
+  return keys || [];
+}
+
+export async function cacheStats() {
+  const db = await openDB();
+  const tx = db.transaction('cache', 'readonly');
+  const all = await reqP(tx.objectStore('cache').getAll());
+  return { count: all.length, size: all.reduce((s, r) => s + (r.size || 0), 0) };
+}
+
+export async function cacheClear() {
+  const db = await openDB();
+  const tx = db.transaction('cache', 'readwrite');
+  tx.objectStore('cache').clear();
+  await txDone(tx);
 }

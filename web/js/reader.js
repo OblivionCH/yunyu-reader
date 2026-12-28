@@ -3,7 +3,7 @@ import { h, $, icon, debounce } from './util.js';
 import { percentText, clamp, formatRelTime, detectFormat } from './core.js';
 import { getGH, getPrefs, setPrefs, themeOf, THEMES, FONTS, fontOf, getProgress, setProgress, getMarks, addMark, removeMark, isDesktopLayout } from './store.js';
 import { fetchBookBytes } from './github.js';
-import { getLocalBytes } from './locallib.js';
+import { getLocalBytes, cacheGet, cachePut, CACHE_AUTO_MAX } from './locallib.js';
 import { openSheet, closeTopSheet, hasOpenSheet, promptDialog, toast } from './ui.js';
 import { createEpub } from './readers/epub.js';
 import { createPdf } from './readers/pdf.js';
@@ -21,6 +21,23 @@ let seekTimer = 0;
 let swipeAt = 0;
 let idleTimer = 0;
 let readerSheets = [];
+let wakeLock = null;
+
+// ---------- 阅读常亮（Screen Wake Lock；不支持或被拒时静默忽略） ----------
+async function requestWake() {
+  if (wakeLock) return;
+  if (typeof navigator === 'undefined' || !navigator.wakeLock || !navigator.wakeLock.request) return;
+  try {
+    const w = await navigator.wakeLock.request('screen');
+    wakeLock = w;
+    if (w && w.addEventListener) w.addEventListener('release', () => { if (wakeLock === w) wakeLock = null; });
+  } catch { wakeLock = null; }
+}
+function releaseWake() {
+  const w = wakeLock;
+  wakeLock = null;
+  if (w) { try { Promise.resolve(w.release()).catch(() => {}); } catch { /* ignore */ } }
+}
 
 function init() {
   if (inited) return;
@@ -138,6 +155,11 @@ function init() {
     if (current.ctrl) {
       try { Promise.resolve(current.ctrl.applyPrefs({ ...prefs }, themeOf(prefs.theme))).catch((e) => console.warn(e)); } catch (e) { console.warn(e); }
     }
+  });
+
+  // 切到后台时系统会自动释放常亮锁，回到前台且仍在阅读时重新申请
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && current && els && !els.reader.hidden) requestWake();
   });
 }
 
@@ -292,17 +314,49 @@ export async function openBook(item, opts = {}) {
   els.loading.classList.add('show');
   els.loadingText.textContent = item.source === 'github' ? '正在从 GitHub 读取…' : '正在读取本机文件…';
   updateMarkBtn();
+  requestWake();
   try {
     let bytes;
     if (item.source === 'github') {
-      const buf = await fetchBookBytes(getGH(), item.path, (name) => {
-        if (myToken === token) els.loadingText.textContent = `正在从 GitHub 读取（${name}）…`;
-      });
-      bytes = new Uint8Array(buf);
+      // 离线缓存优先：缓存与书架上的文件 sha 一致时直接读本地；网络读取成功后自动写入缓存（可关）
+      let cached = null;
+      try { cached = await cacheGet(item.key); } catch { cached = null; }
+      if (myToken !== token) return;
+      const cacheFresh = !!(cached && cached.blob && (!item.sha || !cached.sha || cached.sha === item.sha));
+      let fromCache = cacheFresh;
+      if (cacheFresh) {
+        bytes = new Uint8Array(await cached.blob.arrayBuffer());
+        if (myToken !== token) return;
+        els.loadingText.textContent = '已从离线缓存读取，正在排版…';
+      } else {
+        try {
+          const buf = await fetchBookBytes(getGH(), item.path, (name) => {
+            if (myToken === token) els.loadingText.textContent = `正在从 GitHub 读取（${name}）…`;
+          });
+          bytes = new Uint8Array(buf);
+          if (getPrefs().autoCache !== false && bytes.byteLength <= CACHE_AUTO_MAX) {
+            cachePut({ key: item.key, path: item.path, name: item.name, sha: item.sha || '', size: bytes.byteLength, blob: new Blob([bytes]) })
+              .then(() => { try { document.dispatchEvent(new CustomEvent('yy:cache')); } catch { /* ignore */ } })
+              .catch(() => { /* 缓存失败不影响阅读 */ });
+          }
+        } catch (e) {
+          if (cached && cached.blob) {
+            // 网络失败但本机有旧副本（文件已更新过）：退回旧缓存并提示
+            bytes = new Uint8Array(await cached.blob.arrayBuffer());
+            fromCache = true;
+            if (myToken !== token) return;
+            toast('网络读取失败，已使用离线缓存（可能不是最新版本）');
+          } else {
+            throw e;
+          }
+        }
+      }
+      if (myToken !== token) return;
+      if (fromCache) els.loadingText.textContent = '正在排版…';
     } else {
       bytes = await getLocalBytes(item.id);
+      if (myToken !== token) return;
     }
-    if (myToken !== token) return;
     els.loadingText.textContent = '正在排版…';
     const saved = getProgress(item.key);
     const initial = saved && saved.locator !== undefined ? saved : null;
@@ -361,6 +415,7 @@ export function closeReader(silent = false) {
   persistSoon.cancel && persistSoon.cancel();
   clearTimeout(seekTimer);
   clearTimeout(idleTimer);
+  releaseWake();
   persistNow();
   closeReaderSheets();
   const cur = current;

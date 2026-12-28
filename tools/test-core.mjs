@@ -8,6 +8,7 @@ import {
   detectFormat, extOf, bookTitle, dirname, basename, normalizeFolder, joinPath, sanitizeName, withSameExt,
   isIgnoredPath, parseTree, decodeText, isChapterTitle, buildSections, bytesToBase64, base64ToBytes,
   formatBytes, uniqueName, hashStr, coverPalette, SUPPORTED_ACCEPT,
+  mergeSyncState, canonicalSyncState, emptySyncState, isValidSpace, normalizeSpace,
 } from '../web/js/core.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -163,4 +164,69 @@ test('base64 往返与工具函数', () => {
   assert.equal(uniqueName('b.epub', set), 'b.epub');
   assert.equal(typeof hashStr('abc'), 'number');
   assert.deepEqual(coverPalette('三体'), coverPalette('三体'));
+});
+
+test('云同步：空间名校验与默认值', () => {
+  assert.equal(isValidSpace('default'), true);
+  assert.equal(isValidSpace('小明'), true);
+  assert.equal(isValidSpace('me-2_ok'), true);
+  assert.equal(isValidSpace(''), false);
+  assert.equal(isValidSpace('a/b'), false);
+  assert.equal(isValidSpace('..'), false);
+  assert.equal(isValidSpace('a'.repeat(25)), false);
+  assert.equal(normalizeSpace(' 小明 '), '小明');
+  assert.equal(normalizeSpace('bad/name'), 'default');
+  assert.equal(normalizeSpace(''), 'default');
+});
+
+test('云同步：LWW 合并、墓碑与过期清理', () => {
+  const now = 1000;
+  const local = {
+    version: 1, updatedAt: 0,
+    progress: {
+      'gh:a.txt': { percent: 0.2, label: 'A', updatedAt: 100 },
+      'gh:b.txt': { percent: 0.5, label: 'B', updatedAt: 300 },
+      'gh:del.txt': { deleted: true, updatedAt: 250 },
+    },
+    marks: {
+      m1: { id: 'm1', bookKey: 'gh:a.txt', label: '书签1', createdAt: 50, updatedAt: 100 },
+      m2: { id: 'm2', bookKey: 'gh:b.txt', label: '旧书签', createdAt: 60, updatedAt: 100 },
+    },
+  };
+  const remote = {
+    version: 1, updatedAt: 0,
+    progress: {
+      'gh:a.txt': { percent: 0.8, label: 'A-remote', updatedAt: 200 }, // 远端更新 → 胜出
+      'gh:b.txt': { percent: 0.1, label: 'B-old', updatedAt: 150 },    // 本机更新 → 保留本机
+      'gh:del.txt': { percent: 0.9, label: 'resurrect', updatedAt: 200 }, // 本机墓碑更新 → 删除胜出
+      'gh:new.txt': { percent: 0.4, label: 'N', updatedAt: 120 },      // 只在远端 → 并入
+    },
+    marks: {
+      m1: { id: 'm1', bookKey: 'gh:a.txt', label: '书签1-remote', createdAt: 50, updatedAt: 400 }, // 远端更新
+      m2: { id: 'm2', bookKey: 'gh:b.txt', label: '旧书签', createdAt: 60, updatedAt: 100, deleted: true }, // 同时间：本机优先
+      m3: { id: 'm3', bookKey: 'gh:b.txt', label: '远端新增', createdAt: 500, updatedAt: 500 },
+    },
+  };
+  const merged = mergeSyncState(local, remote, { now, tombTtl: 1000 });
+  assert.equal(merged.progress['gh:a.txt'].percent, 0.8);
+  assert.equal(merged.progress['gh:b.txt'].percent, 0.5);
+  assert.equal(merged.progress['gh:del.txt'].deleted, true);
+  assert.equal(merged.progress['gh:new.txt'].percent, 0.4);
+  assert.equal(merged.marks.m1.label, '书签1-remote');
+  assert.equal(merged.marks.m2.deleted, undefined, '同时间保留本机（未删除）');
+  assert.equal(merged.marks.m3.label, '远端新增');
+  assert.equal(merged.version, 1);
+
+  // 墓碑过期（60 天后）被清理
+  const later = mergeSyncState(local, remote, { now: now + 1001, tombTtl: 1000 });
+  assert.equal(later.progress['gh:del.txt'], undefined);
+
+  // 幂等：再次合并结果不变
+  const again = mergeSyncState(merged, remote, { now, tombTtl: 1000 });
+  assert.equal(canonicalSyncState(again), canonicalSyncState(merged));
+  // 规范化比较忽略顶层 updatedAt 与键顺序
+  const a = { version: 1, updatedAt: 1, progress: { x: { updatedAt: 2, percent: 0.1 }, y: { percent: 0.2, updatedAt: 3 } }, marks: {} };
+  const b = { version: 1, updatedAt: 999, progress: { y: { updatedAt: 3, percent: 0.2 }, x: { percent: 0.1, updatedAt: 2 } }, marks: {} };
+  assert.equal(canonicalSyncState(a), canonicalSyncState(b));
+  assert.equal(emptySyncState().progress && Object.keys(emptySyncState().progress).length, 0);
 });

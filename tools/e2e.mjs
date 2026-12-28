@@ -474,11 +474,14 @@ async function main() {
     check(defGH.o, '设置页表单字段存在');
     await shot('18-settings');
 
+    const welcomeKey = 'gh:示例/欢迎使用云屿读书.txt';
     if (GH_TOKEN) {
       console.log('\n[12] GitHub 书库读写（真实提交测试仓库）');
       await ev(`
         const cfg = { owner: 'OblivionCH', repo: 'yunyu-reader', branch: 'main', dir: 'books', token: ${JSON.stringify(GH_TOKEN)} };
-        localStorage.setItem('yy_reader_gh', JSON.stringify(cfg)); return true;`);
+        localStorage.setItem('yy_reader_gh', JSON.stringify(cfg));
+        localStorage.setItem('yy_reader_sync', JSON.stringify({ enabled: true, space: 'e2e-test' }));
+        return true;`);
       await cdp.send('Page.navigate', { url: URL });
       await waitFor(`window.YY && window.YY.state`, 15000, 'reboot');
       await waitFor(`window.YY.state.ghStatus !== 'loading'`, 25000, 'gh settled');
@@ -503,6 +506,47 @@ async function main() {
         check(await ev(`return document.querySelector('.tx-cols').textContent.includes('云屿读书')`), '能打开 GitHub 书库里的 TXT 并分章');
         await closeReader();
       }
+      // 云同步：写入隐藏目录 .reader/<空间>/state.json
+      const syncSt = await ev(`return await window.YY.sync.now()`);
+      check(syncSt && syncSt.ok && syncSt.path === '.reader/e2e-test/state.json', `云同步成功（${syncSt && syncSt.path} · ${syncSt && syncSt.message}）`);
+      const remoteState = await ev(`
+        const cfg = JSON.parse(localStorage.getItem('yy_reader_gh'));
+        const g = await import('./js/github.js');
+        const f = await g.readTextFileAt(cfg, '.reader/e2e-test/state.json', cfg.branch);
+        if (!f) return null;
+        const j = JSON.parse(f.text);
+        return { keys: Object.keys(j.progress || {}), marks: Object.keys(j.marks || {}).length };`);
+      check(!!remoteState && remoteState.keys.includes(welcomeKey), `同步文件含 GitHub 书进度（${remoteState ? remoteState.keys.join('、') : '无'}）`);
+      check(await ev(`return window.YY.state.gh.every(b => !b.path.startsWith('.reader'))`), '同步文件位于 .reader/ 隐藏目录，不出现在书架');
+      // 多人空间隔离：换一个空间名，写入另一个文件，不覆盖前一个空间
+      const syncSt2 = await ev(`
+        window.YY.sync.setCfg({ space: 'e2e-test-b' });
+        return await window.YY.sync.now();`);
+      check(syncSt2 && syncSt2.ok && syncSt2.path === '.reader/e2e-test-b/state.json', `切换到空间 e2e-test-b 后写入独立文件（${syncSt2 && syncSt2.path}）`);
+      const bothSpaces = await ev(`
+        const cfg = JSON.parse(localStorage.getItem('yy_reader_gh'));
+        const g = await import('./js/github.js');
+        const a = await g.readTextFileAt(cfg, '.reader/e2e-test/state.json', cfg.branch);
+        const b = await g.readTextFileAt(cfg, '.reader/e2e-test-b/state.json', cfg.branch);
+        return { a: !!a, b: !!b };`);
+      check(bothSpaces.a && bothSpaces.b, '多人空间隔离：两个空间的 state.json 同时存在，互不覆盖');
+      // 清理同步测试文件（先关闭同步，避免后台防抖推送把文件写回来）
+      await ev(`
+        const st = await import('./js/store.js');
+        st.setSyncCfg({ enabled: false });
+        const cfg = JSON.parse(localStorage.getItem('yy_reader_gh'));
+        const g = await import('./js/github.js');
+        await g.deleteRepoFile(cfg, '.reader/e2e-test/state.json');
+        await g.deleteRepoFile(cfg, '.reader/e2e-test-b/state.json');
+        return true;`);
+      await sleep(400);
+      const cleaned = await ev(`
+        const cfg = JSON.parse(localStorage.getItem('yy_reader_gh'));
+        const g = await import('./js/github.js');
+        const a = await g.readTextFileAt(cfg, '.reader/e2e-test/state.json', cfg.branch);
+        const b = await g.readTextFileAt(cfg, '.reader/e2e-test-b/state.json', cfg.branch);
+        return { a: !!a, b: !!b };`);
+      check(!cleaned.a && !cleaned.b, '清理测试用同步文件（远端 .reader/ 恢复干净）');
       // 上传
       const uploadFile = SAMPLE('说明文档.md');
       await setFiles('#file-upload', [uploadFile]);
@@ -544,7 +588,44 @@ async function main() {
       console.log('\n[12] 跳过 GitHub 写测试（未提供 E2E_GH_TOKEN）');
     }
 
-    console.log('\n[13] 桌面版式（1280×820，?layout=desktop）');
+    console.log('\n[13] 离线缓存（GitHub 书断网可读）');
+    const ghReady = await ev(`return window.YY.state.ghStatus === 'ok' && window.YY.state.gh.some(b => b.key === ${JSON.stringify(welcomeKey)})`);
+    if (!ghReady) {
+      console.log('  （跳过：当前读不到 GitHub 书库）');
+    } else {
+      // 若之前打开过这本书，自动缓存可能已经写入：先清掉，验证手动缓存路径
+      if (await ev(`return window.YY.cache.keys().includes(${JSON.stringify(welcomeKey)})`)) {
+        await openMenuByKey(welcomeKey);
+        await clickText('.ui-action-sheet .ui-action', '清除离线缓存');
+        await waitFor(`!window.YY.cache.keys().includes(${JSON.stringify(welcomeKey)})`, 5000, 'pre-clear cache');
+        await closeSheet();
+      }
+      await openMenuByKey(welcomeKey);
+      await clickText('.ui-action-sheet .ui-action', '缓存到本机');
+      await waitFor(`window.YY.cache.keys().includes(${JSON.stringify(welcomeKey)})`, 30000, 'book cached');
+      check(true, '「⋯」菜单「缓存到本机」把 GitHub 书写入离线缓存');
+      await waitFor(`(document.querySelector('.book[data-key="${welcomeKey}"] .book-meta') || {}).textContent?.includes('离线')`, 5000, 'offline badge');
+      check(true, '书架该书显示「离线」标记');
+      const cacheStat = await ev(`return await window.YY.cache.stats()`);
+      check(cacheStat.count >= 1 && cacheStat.size > 0, `离线缓存统计（${cacheStat.count} 本 · ${Math.round(cacheStat.size / 1024)} KB）`);
+      // 断网：从缓存打开
+      await cdp.send('Network.enable');
+      await cdp.send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+      await openBookByTitle('欢迎使用云屿读书');
+      await waitFor(`document.querySelector('.tx-cols')`, 10000, 'offline cached book rendered');
+      check(await ev(`return document.querySelector('.tx-cols').textContent.includes('云屿读书')`), '断网后仍能从离线缓存打开 GitHub 书并分章');
+      await shot('19b-offline-cache');
+      await closeReader();
+      await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      // 清除单本缓存后「离线」标记消失（再重新缓存，供后续云同步测试产生进度）
+      await openMenuByKey(welcomeKey);
+      await clickText('.ui-action-sheet .ui-action', '清除离线缓存');
+      await waitFor(`!window.YY.cache.keys().includes(${JSON.stringify(welcomeKey)})`, 5000, 'cache cleared');
+      check(await ev(`return !((document.querySelector('.book[data-key="${welcomeKey}"] .book-meta') || {}).textContent || '').includes('离线')`), '清除离线缓存后「离线」标记消失');
+    }
+
+
+    console.log('\n[14] 桌面版式（1280×820，?layout=desktop）');
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 820, deviceScaleFactor: 1, mobile: false });
     await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     await cdp.send('Page.navigate', { url: `${BASE}?layout=desktop` });
@@ -633,6 +714,7 @@ async function main() {
     await ev(`document.getElementById('side-tab-settings').click(); return true`);
     await waitFor(`document.querySelector('#view-settings.active')`, 3000, 'desktop settings view');
     check(await ev(`return !!document.querySelector('#set-layout-chips') && document.querySelectorAll('#set-layout-chips .chip').length === 3`), '设置页出现「界面版式」三态切换');
+    check(await ev(`return !!document.getElementById('set-sync-space') && !!document.getElementById('set-sync-enabled') && !!document.getElementById('set-cache-auto') && !!document.getElementById('set-cache-stats')`), '设置页出现「进度与书签云同步」「离线缓存」卡片');
     check(await ev(`return /当前生效：桌面版式/.test(document.getElementById('set-layout-now').textContent)`), '设置页显示「当前生效：桌面版式」');
     // 默认阅读偏好的主题按钮可点击（验证 const 重赋值修复）
     await ev(`Array.from(document.querySelectorAll('#settings-page .settings-themes .rset-theme')).find(b => b.textContent.includes('羊皮')).click(); return true`);
@@ -653,7 +735,7 @@ async function main() {
     await waitFor(`document.documentElement.dataset.layout === 'desktop'`, 4000, 'desktop layout restored');
     check(await ev(`return getComputedStyle(document.getElementById('side-nav')).display !== 'none' && getComputedStyle(document.getElementById('tabbar')).display === 'none'`), '切回桌面版式：侧栏恢复、页签隐藏');
 
-    console.log('\n[14] 控制台检查');
+    console.log('\n[15] 控制台检查');
     const realErrors = consoleErrors.filter((e) => !/Failed to load resource|net::ERR_|favicon/.test(e));
     if (consoleErrors.length && !GH_TOKEN) console.log('  （有 ' + consoleErrors.length + ' 条网络/控制台记录，可能来自 GitHub 不可达，属预期）');
     console.log(consoleErrors.slice(0, 12).map((e) => '    · ' + e.slice(0, 220)).join('\n'));

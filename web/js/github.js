@@ -1,7 +1,7 @@
 // 云屿读书 · GitHub 书库访问层
 // 读：Git Trees API 列书单；文件字节多候选源（raw / jsDelivr / gh-proxy / contents API）
 // 写：Git Data API（blobs → trees → commits → refs），每次操作生成一个 commit
-import { joinPath, parseTree, bytesToBase64, basename } from './core.js';
+import { joinPath, parseTree, bytesToBase64, base64ToBytes, basename } from './core.js';
 import { sleep } from './util.js';
 
 const API = 'https://api.github.com';
@@ -224,6 +224,67 @@ export async function deleteBook(cfg, relPath, { message } = {}) {
     { path: full, mode: '100644', type: 'blob', sha: null },
   ]);
   return { commit: commit.sha };
+}
+
+/** 删除仓库任意路径的文件（不存在则视为已删除） */
+export async function deleteRepoFile(cfg, fullPath, { message } = {}) {
+  requireToken(cfg);
+  const cur = await readTextFileAt(cfg, fullPath, cfg.branch);
+  if (!cur) return { unchanged: true };
+  const commit = await commitTree(cfg, message || `删除 ${fullPath}`, () => [
+    { path: fullPath, mode: '100644', type: 'blob', sha: null },
+  ]);
+  return { commit: commit.sha };
+}
+
+/** 读取仓库任意路径的文本文件（返回 {text, sha}；不存在返回 null） */
+export async function readTextFileAt(cfg, fullPath, ref) {
+  const route = `${repoPath(cfg)}/contents/${fullPath.split('/').map(enc).join('/')}?ref=${enc(ref || cfg.branch)}&_=${Date.now()}`;
+  let res;
+  try {
+    res = await api(cfg, route, { what: '读取文件', retries: 1 });
+  } catch (e) {
+    if (e instanceof GhError && e.status === 404) return null;
+    throw e;
+  }
+  const j = await res.json();
+  if (Array.isArray(j)) throw new GhError(`目标是目录：${fullPath}`, 422);
+  if (!j || j.content == null) throw new GhError(`文件过大或无法读取：${fullPath}`, 0);
+  const text = j.encoding === 'base64' ? new TextDecoder().decode(base64ToBytes(j.content)) : String(j.content);
+  return { text, sha: j.sha || '' };
+}
+
+/**
+ * 写入仓库任意路径的文本文件（覆盖）。
+ * 传入 merge(remoteText) 时：每次尝试提交前按当前最新 head 重新读取远端并合并，
+ * 返回 { text, changed }；changed=false 则放弃本次提交（返回 { unchanged: true }）。
+ * 这样多人/多设备同时写同一文件时不会互相覆盖（配合 commitTree 的分支冲突重试）。
+ */
+export async function syncTextFile(cfg, fullPath, text, { message, merge } = {}) {
+  requireToken(cfg);
+  let finalText = text;
+  try {
+    const commit = await commitTree(cfg, message || `更新 ${fullPath}`, async (parent) => {
+      if (merge) {
+        const remote = await readTextFileAt(cfg, fullPath, parent.sha);
+        const res = merge(remote ? remote.text : null);
+        if (!res || res.changed === false) {
+          const err = new Error('unchanged');
+          err.kind = 'unchanged';
+          throw err;
+        }
+        finalText = res.text;
+      }
+      const bytes = new TextEncoder().encode(finalText);
+      const blobRes = await api(cfg, `${repoPath(cfg)}/git/blobs`, { method: 'POST', body: { content: bytesToBase64(bytes), encoding: 'base64' }, what: '写入同步状态' });
+      const blob = await blobRes.json();
+      return [{ path: fullPath, mode: '100644', type: 'blob', sha: blob.sha }];
+    });
+    return { commit: commit.sha, text: finalText };
+  } catch (e) {
+    if (e && e.kind === 'unchanged') return { unchanged: true, text: finalText };
+    throw e;
+  }
 }
 
 /** 读取仓库网页地址 */

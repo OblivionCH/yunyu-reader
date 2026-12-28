@@ -1,6 +1,6 @@
-// 云屿读书 · 本机状态存储（localStorage）：GitHub 配置、阅读偏好、进度、书签、书架缓存
+// 云屿读书 · 本机状态存储（localStorage）：GitHub 配置、阅读偏好、进度、书签、书架缓存、同步配置
 import { lsGet, lsSet } from './util.js';
-import { clamp } from './core.js';
+import { clamp, normalizeSpace, SYNC_VERSION, emptySyncState } from './core.js';
 
 const K = {
   gh: 'yy_reader_gh',
@@ -8,6 +8,9 @@ const K = {
   progress: 'yy_reader_progress',
   marks: 'yy_reader_marks',
   cache: 'yy_reader_shelf_cache',
+  sync: 'yy_reader_sync',
+  tomb: 'yy_reader_tomb',
+  syncStatus: 'yy_reader_sync_status',
 };
 
 export const DEFAULT_GH = { owner: 'OblivionCH', repo: 'yunyu-reader', branch: 'main', dir: 'books', token: '' };
@@ -67,7 +70,7 @@ export function isDesktopLayout() {
   return typeof document !== 'undefined' && document.documentElement.dataset.layout === 'desktop';
 }
 
-export const DEFAULT_PREFS = { theme: 'paper', fontSize: 18, lineHeight: 1.8, font: 'system', flow: 'paginated', pdfZoom: 1, layout: 'auto', columns: 1 };
+export const DEFAULT_PREFS = { theme: 'paper', fontSize: 18, lineHeight: 1.8, font: 'system', flow: 'paginated', pdfZoom: 1, layout: 'auto', columns: 1, autoCache: true };
 
 export function getPrefs() {
   const p = { ...DEFAULT_PREFS, ...(lsGet(K.prefs, {}) || {}) };
@@ -79,6 +82,7 @@ export function getPrefs() {
   if (!['paginated', 'scrolled'].includes(p.flow)) p.flow = 'paginated';
   if (!LAYOUTS.some((l) => l.id === p.layout)) p.layout = 'auto';
   p.columns = Number(p.columns) === 2 ? 2 : 1;
+  p.autoCache = p.autoCache !== false;
   return p;
 }
 
@@ -87,6 +91,18 @@ export function setPrefs(patch) {
   lsSet(K.prefs, next);
   return getPrefs();
 }
+
+// ---------- 变更通知（云同步监听） ----------
+function notifyState() {
+  try { if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('yy:state')); } catch { /* ignore */ }
+}
+
+// 删除墓碑：只记录 GitHub 书（gh: 前缀）；本机书进度不上传，无需墓碑
+function getTomb() {
+  const t = lsGet(K.tomb, {}) || {};
+  return { progress: t.progress || {}, marks: t.marks || {} };
+}
+function saveTomb(t) { lsSet(K.tomb, t); }
 
 // ---------- 阅读进度 ----------
 export function allProgress() { return lsGet(K.progress, {}) || {}; }
@@ -103,12 +119,26 @@ export function setProgress(key, data) {
     for (const k of keys.slice(0, keys.length - 200)) delete all[k];
   }
   lsSet(K.progress, all);
+  if (String(key).startsWith('gh:')) {
+    const t = getTomb();
+    if (key in t.progress) { delete t.progress[key]; saveTomb(t); }
+  }
+  notifyState();
   return all[key];
 }
 
 export function removeProgress(key) {
   const all = allProgress();
-  if (key in all) { delete all[key]; lsSet(K.progress, all); }
+  if (key in all) {
+    delete all[key];
+    lsSet(K.progress, all);
+    if (String(key).startsWith('gh:')) {
+      const t = getTomb();
+      t.progress[key] = Date.now();
+      saveTomb(t);
+    }
+    notifyState();
+  }
 }
 
 export function recentProgress(limit = 12) {
@@ -125,47 +155,202 @@ export function getMarks(key) { return (allMarks()[key] || []).slice().sort((a, 
 
 /** 书籍 key 变化（GitHub 重命名/移动）时迁移进度与书签；key 不变时只合并 patch 到进度 */
 export function migrateKey(oldKey, newKey, patch = {}) {
+  const now = Date.now();
+  const isGh = String(oldKey).startsWith('gh:');
+  let changed = false;
   const all = allProgress();
   if (oldKey in all) {
-    const v = { ...all[oldKey], ...patch };
-    if (oldKey !== newKey) delete all[oldKey];
+    const v = { ...all[oldKey], ...patch, updatedAt: now };
+    if (oldKey !== newKey) {
+      delete all[oldKey];
+      if (isGh) { const t = getTomb(); t.progress[oldKey] = now; saveTomb(t); }
+    }
     all[newKey] = v;
     lsSet(K.progress, all);
+    changed = true;
   } else if (Object.keys(patch).length && newKey in all) {
-    all[newKey] = { ...all[newKey], ...patch };
+    all[newKey] = { ...all[newKey], ...patch, updatedAt: now };
     lsSet(K.progress, all);
+    changed = true;
   }
   if (oldKey !== newKey) {
     const m = allMarks();
     if (m[oldKey]) {
-      m[newKey] = (m[newKey] || []).concat(m[oldKey]);
+      const moved = (m[newKey] || []).concat(m[oldKey].map((x) => ({ ...x, updatedAt: now })));
+      m[newKey] = moved;
       delete m[oldKey];
       lsSet(K.marks, m);
+      changed = true;
     }
   }
+  if (changed) notifyState();
 }
 
 export function addMark(key, mark) {
   const all = allMarks();
   const list = all[key] || [];
-  const item = { id: mark.id || `${Date.now()}_${Math.random().toString(16).slice(2, 8)}`, createdAt: Date.now(), ...mark };
+  const now = Date.now();
+  const item = { id: mark.id || `${now}_${Math.random().toString(16).slice(2, 8)}`, createdAt: now, updatedAt: now, ...mark };
   list.push(item);
   all[key] = list;
   lsSet(K.marks, all);
+  notifyState();
   return item;
 }
 
 export function removeMark(key, id) {
   const all = allMarks();
   const list = (all[key] || []).filter((m) => m.id !== id);
+  const removed = list.length !== (all[key] || []).length;
   if (list.length) all[key] = list; else delete all[key];
   lsSet(K.marks, all);
+  if (removed && String(key).startsWith('gh:')) {
+    const t = getTomb();
+    t.marks[id] = Date.now();
+    saveTomb(t);
+  }
+  if (removed) notifyState();
 }
 
 export function removeAllMarks(key) {
   const all = allMarks();
-  if (key in all) { delete all[key]; lsSet(K.marks, all); }
+  if (key in all) {
+    const list = all[key] || [];
+    delete all[key];
+    lsSet(K.marks, all);
+    if (String(key).startsWith('gh:')) {
+      const t = getTomb();
+      const now = Date.now();
+      for (const m of list) if (m && m.id) t.marks[m.id] = now;
+      saveTomb(t);
+    }
+    notifyState();
+  }
 }
+
+// ---------- 云同步：本机状态 ↔ 同步状态 ----------
+/** 把本机进度/书签（仅 GitHub 书）+ 删除墓碑整理成可上传的同步状态 */
+export function buildLocalSyncState() {
+  const tomb = getTomb();
+  const progress = {};
+  for (const [key, rec] of Object.entries(allProgress())) {
+    if (!key.startsWith('gh:') || !rec) continue;
+    progress[key] = { ...rec, updatedAt: Number(rec.updatedAt) || 0 };
+  }
+  for (const [key, ts] of Object.entries(tomb.progress)) {
+    if (!key.startsWith('gh:') || progress[key]) continue;
+    progress[key] = { deleted: true, updatedAt: Number(ts) || 0 };
+  }
+  const marks = {};
+  for (const [bookKey, list] of Object.entries(allMarks())) {
+    if (!bookKey.startsWith('gh:')) continue;
+    for (const m of list || []) {
+      if (!m || !m.id) continue;
+      marks[m.id] = { ...m, bookKey, updatedAt: Number(m.updatedAt) || Number(m.createdAt) || 0 };
+    }
+  }
+  for (const [id, ts] of Object.entries(tomb.marks)) {
+    if (marks[id]) continue;
+    marks[id] = { id, deleted: true, updatedAt: Number(ts) || 0 };
+  }
+  return { version: SYNC_VERSION, updatedAt: 0, progress, marks };
+}
+
+/** 把合并后的同步状态写回本机（仅处理 gh: 前缀；本机书数据保持不动） */
+export function applyMergedSyncState(merged) {
+  if (!merged) return;
+  const tomb = getTomb();
+  const allP = allProgress();
+  let pChanged = false;
+  for (const [key, rec] of Object.entries(merged.progress || {})) {
+    if (!key.startsWith('gh:') || !rec) continue;
+    if (rec.deleted) {
+      if (key in allP) { delete allP[key]; pChanged = true; }
+    } else {
+      const clean = { ...rec }; delete clean.deleted;
+      const cur = allP[key];
+      if (!cur || JSON.stringify(cur) !== JSON.stringify(clean)) {
+        if (!cur || (Number(clean.updatedAt) || 0) >= (Number(cur.updatedAt) || 0)) { allP[key] = clean; pChanged = true; }
+      }
+    }
+  }
+  if (pChanged) lsSet(K.progress, allP);
+  const newTombP = {};
+  for (const [key, rec] of Object.entries(merged.progress || {})) {
+    if (key.startsWith('gh:') && rec && rec.deleted) newTombP[key] = Number(rec.updatedAt) || 0;
+  }
+
+  const allM = allMarks();
+  let mChanged = false;
+  const findId = (id) => {
+    for (const [bk, list] of Object.entries(allM)) {
+      const idx = (list || []).findIndex((m) => m && m.id === id);
+      if (idx >= 0) return { bk, idx };
+    }
+    return null;
+  };
+  for (const [id, rec] of Object.entries(merged.marks || {})) {
+    if (!rec) continue;
+    if (rec.deleted) {
+      const pos = findId(id);
+      if (pos) {
+        const list = allM[pos.bk];
+        list.splice(pos.idx, 1);
+        if (!list.length) delete allM[pos.bk];
+        mChanged = true;
+      }
+    } else if (String(rec.bookKey || '').startsWith('gh:')) {
+      const clean = { ...rec }; delete clean.bookKey; delete clean.deleted;
+      const pos = findId(id);
+      if (!pos) {
+        allM[clean.bookKey] = (allM[clean.bookKey] || []).concat([clean]);
+        mChanged = true;
+      } else if (pos.bk !== clean.bookKey) {
+        const list = allM[pos.bk];
+        list.splice(pos.idx, 1);
+        if (!list.length) delete allM[pos.bk];
+        allM[clean.bookKey] = (allM[clean.bookKey] || []).concat([clean]);
+        mChanged = true;
+      } else {
+        const cur = allM[pos.bk][pos.idx];
+        if (JSON.stringify(cur) !== JSON.stringify(clean) && (Number(clean.updatedAt) || 0) >= (Number(cur.updatedAt) || 0)) {
+          allM[pos.bk][pos.idx] = clean;
+          mChanged = true;
+        }
+      }
+    }
+  }
+  if (mChanged) lsSet(K.marks, allM);
+  const newTombM = {};
+  for (const [id, rec] of Object.entries(merged.marks || {})) {
+    if (rec && rec.deleted) newTombM[id] = Number(rec.updatedAt) || 0;
+  }
+  tomb.progress = newTombP;
+  tomb.marks = newTombM;
+  saveTomb(tomb);
+}
+
+// ---------- 云同步配置与状态 ----------
+export const DEFAULT_SYNC = { enabled: true, space: 'default' };
+
+export function getSyncCfg() {
+  const raw = lsGet(K.sync, {}) || {};
+  return {
+    enabled: raw.enabled !== false,
+    space: normalizeSpace(raw.space || 'default'),
+  };
+}
+
+export function setSyncCfg(patch = {}) {
+  const next = { ...getSyncCfg(), ...patch };
+  next.enabled = next.enabled !== false;
+  next.space = normalizeSpace(next.space);
+  lsSet(K.sync, next);
+  return next;
+}
+
+export function getSyncStatus() { return lsGet(K.syncStatus, null); }
+export function setSyncStatus(st) { lsSet(K.syncStatus, st); }
 
 // ---------- GitHub 书架缓存 ----------
 export function getShelfCache() { return lsGet(K.cache, null); }

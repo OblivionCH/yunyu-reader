@@ -234,6 +234,92 @@ export function buildSections(rawText) {
   return sections;
 }
 
+// ---------- 进度/书签云同步：纯逻辑（合并、墓碑、规范化比较） ----------
+// 同步状态结构：{ version, updatedAt, progress: {bookKey: record}, marks: {markId: record} }
+// 记录带 updatedAt；删除用墓碑 { deleted: true, updatedAt }；同一 key 以 updatedAt 大者为准（LWW）
+export const SYNC_VERSION = 1;
+export const SYNC_TOMB_TTL = 60 * 24 * 3600 * 1000; // 墓碑保留 60 天，过期清理
+
+/** 同步空间名：允许中英文、数字、下划线、连字符，1~24 个字符（会作为目录名 .reader/<空间>/） */
+export function isValidSpace(s) {
+  return /^[A-Za-z0-9_\-\u4e00-\u9fa5]{1,24}$/.test(String(s || ''));
+}
+
+export function normalizeSpace(raw) {
+  const s = String(raw || '').trim();
+  return isValidSpace(s) ? s : 'default';
+}
+
+export function emptySyncState() {
+  return { version: SYNC_VERSION, updatedAt: 0, progress: {}, marks: {} };
+}
+
+function mergeRecordMap(a, b) {
+  const ka = a && typeof a === 'object' ? a : {};
+  const kb = b && typeof b === 'object' ? b : {};
+  const out = {};
+  for (const key of new Set([...Object.keys(ka), ...Object.keys(kb)])) {
+    const ra = ka[key], rb = kb[key];
+    if (ra && rb) {
+      const ta = Number(ra.updatedAt) || 0, tb = Number(rb.updatedAt) || 0;
+      out[key] = tb > ta ? rb : ra; // 时间相同保留本机
+    } else {
+      out[key] = ra || rb;
+    }
+  }
+  return out;
+}
+
+function pruneTombstones(map, now, ttl) {
+  const out = {};
+  for (const [k, v] of Object.entries(map)) {
+    if (!v) continue;
+    if (v.deleted && now - (Number(v.updatedAt) || 0) > ttl) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * 合并本机与远端的同步状态（幂等，可重复调用）：
+ * - 同一本书的进度 / 同一个书签按 updatedAt 大者胜出
+ * - 删除墓碑同样按时间比较，过期墓碑被清理
+ */
+export function mergeSyncState(local, remote, opts = {}) {
+  const now = Number(opts.now) || Date.now();
+  const ttl = opts.tombTtl != null ? opts.tombTtl : SYNC_TOMB_TTL;
+  const l = local || emptySyncState();
+  const r = remote || emptySyncState();
+  return {
+    version: SYNC_VERSION,
+    updatedAt: Math.max(Number(l.updatedAt) || 0, Number(r.updatedAt) || 0),
+    progress: pruneTombstones(mergeRecordMap(l.progress, r.progress), now, ttl),
+    marks: pruneTombstones(mergeRecordMap(l.marks, r.marks), now, ttl),
+  };
+}
+
+/** 只比较内容（不含顶层 updatedAt），用于判断远端是否需要新提交 */
+export function canonicalSyncState(state) {
+  const s = state || emptySyncState();
+  const sortObj = (o) => {
+    const out = {};
+    for (const k of Object.keys(o || {}).sort()) {
+      const v = o[k];
+      if (v && typeof v === 'object') {
+        const sorted = {};
+        for (const kk of Object.keys(v).sort()) sorted[kk] = v[kk];
+        out[k] = sorted;
+      } else out[k] = v;
+    }
+    return out;
+  };
+  return JSON.stringify({
+    version: Number(s.version) || SYNC_VERSION,
+    progress: sortObj(s.progress),
+    marks: sortObj(s.marks),
+  });
+}
+
 // ---------- 其他工具 ----------
 export function formatBytes(n) {
   const v = Number(n) || 0;
