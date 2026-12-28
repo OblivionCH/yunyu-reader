@@ -30,6 +30,7 @@
     <nav class="side-nav" aria-label="主导航">
       <button class="side-item active" type="button" data-tab="shelf" id="side-tab-shelf"></button>
       <button class="side-item" type="button" data-tab="settings" id="side-tab-settings"></button>
+      <button class="side-item" type="button" id="side-msgs"></button>
     </nav>
     <div class="side-sec">
       <div class="side-label">来源</div>
@@ -40,6 +41,7 @@
       <div class="side-list" id="side-folders"></div>
     </div>
     <div class="side-foot">
+      <button class="side-item" type="button" id="side-history"></button>
       <button class="side-item" type="button" id="side-refresh"></button>
       <button class="side-item" type="button" id="side-layout"></button>
     </div>
@@ -58,6 +60,7 @@
         </div>
       </div>
       <div class="top-actions">
+        <button class="icon-btn" id="btn-msgs" type="button" aria-label="消息" title="消息"></button>
         <button class="icon-btn" id="btn-refresh" type="button" aria-label="刷新 GitHub 书库" title="刷新 GitHub 书库"></button>
         <button class="icon-btn" id="btn-goto-settings" type="button" aria-label="设置" title="设置"></button>
       </div>
@@ -97,7 +100,7 @@
       </div>
     </header>
     <div class="page" id="settings-page"></div>
-    <div class="shelf-foot">云屿读书 v0.2.0 · H5 预览版</div>
+    <div class="shelf-foot">云屿读书 v0.3.0 · H5 预览版</div>
   </section>
 
   <!-- 底部页签 -->
@@ -111,6 +114,7 @@
     <span class="m-count" id="manage-count">已选 0 本</span>
     <div class="m-actions">
       <button class="m-btn" id="m-select-all" type="button">全选</button>
+      <button class="m-btn" id="m-publish" type="button">发布</button>
       <button class="m-btn" id="m-move" type="button">移动</button>
       <button class="m-btn danger" id="m-delete" type="button">删除</button>
       <button class="m-btn primary" id="m-done" type="button">完成</button>

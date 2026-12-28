@@ -1,7 +1,10 @@
 // 云屿读书 · GitHub 书库访问层
 // 读：Git Trees API 列书单；文件字节多候选源（raw / jsDelivr / gh-proxy / contents API）
 // 写：Git Data API（blobs → trees → commits → refs），每次操作生成一个 commit
-import { joinPath, parseTree, bytesToBase64, base64ToBytes, basename } from './core.js';
+import {
+  joinPath, parseTree, bytesToBase64, base64ToBytes, basename,
+  isValidUser, parseUserRegistry, registryHas, registryAdd, registryRemove, sameUser, personalDir,
+} from './core.js';
 import { sleep } from './util.js';
 
 const API = 'https://api.github.com';
@@ -84,12 +87,25 @@ export async function getRepoInfo(cfg) {
   };
 }
 
-/** 列出书库目录下的书（相对书库目录的路径） */
-export async function listShelf(cfg) {
+/** 列出书库目录下的书（相对书库目录的路径）；user 给定时额外包含该用户的个人上传区 */
+export async function listShelf(cfg, { user = '' } = {}) {
   const url = `${repoPath(cfg)}/git/trees/${enc(cfg.branch)}?recursive=1`;
   const res = await api(cfg, url, { what: '读取书库', retries: 1 });
   const json = await res.json();
-  return { items: parseTree(json, cfg.dir), truncated: !!json.truncated };
+  const msgPrefix = '.reader/_msg/';
+  const msgFiles = [];
+  for (const e of (json.tree || [])) {
+    if (e && e.type === 'blob' && e.path && e.path.startsWith(msgPrefix) && e.path.endsWith('.json')) {
+      msgFiles.push({ path: e.path, name: basename(e.path), sha: e.sha || '', size: Number(e.size) || 0 });
+    }
+  }
+  return { items: parseTree(json, cfg.dir, { user }), truncated: !!json.truncated, msgFiles };
+}
+
+/** 查询书库内某个相对路径的文件（返回 {sha,size}|null|{dir:true}） */
+export async function statFile(cfg, relPath) {
+  const full = joinPath(cfg.dir, relPath);
+  return getFileSha(cfg, full);
 }
 
 function withTimeout(url, opts, ms) {
@@ -145,8 +161,8 @@ async function getFileSha(cfg, full) {
   return { sha: j.sha, size: j.size };
 }
 
-/** 核心：基于最新 head 生成 tree → commit → 快进 ref；冲突自动重试 3 次 */
-async function commitTree(cfg, message, buildEntries) {
+/** 核心：基于最新 head 生成 tree → commit → 快进 ref；冲突自动重试 3 次（导出供撤销等复用） */
+export async function commitEntries(cfg, message, buildEntries) {
   let lastErr = null;
   for (let attempt = 0; attempt < 3; attempt++) {
     const refRes = await api(cfg, refPath(cfg), { what: '读取分支' });
@@ -191,7 +207,7 @@ export async function uploadBook(cfg, relPath, bytes, { message } = {}) {
   if (exist && exist.dir) throw new GhError('目标位置已存在同名目录', 409, 'exists');
   const blobRes = await api(cfg, `${repoPath(cfg)}/git/blobs`, { method: 'POST', body: { content: bytesToBase64(bytes), encoding: 'base64' }, what: '上传文件内容' });
   const blob = await blobRes.json();
-  const commit = await commitTree(cfg, message || `上传 ${basename(full)}`, () => [{ path: full, mode: '100644', type: 'blob', sha: blob.sha }]);
+  const commit = await commitEntries(cfg, message || `上传 ${basename(full)}`, () => [{ path: full, mode: '100644', type: 'blob', sha: blob.sha }]);
   return { commit: commit.sha, path: full };
 }
 
@@ -207,7 +223,7 @@ export async function moveBook(cfg, oldRel, newRel, { message } = {}) {
   if (dst && (dst.sha || dst.dir)) throw new GhError(`目标位置已有同名文件或目录：${fullNew.slice(cfg.dir.length + 1)}`, 409, 'exists');
   const relOld = fullOld.slice(cfg.dir.length + 1);
   const relNew = fullNew.slice(cfg.dir.length + 1);
-  const commit = await commitTree(cfg, message || `移动 ${relOld} → ${relNew}`, () => [
+  const commit = await commitEntries(cfg, message || `移动 ${relOld} → ${relNew}`, () => [
     { path: fullNew, mode: '100644', type: 'blob', sha: src.sha },
     { path: fullOld, mode: '100644', type: 'blob', sha: null },
   ]);
@@ -220,7 +236,7 @@ export async function deleteBook(cfg, relPath, { message } = {}) {
   const full = joinPath(cfg.dir, relPath);
   const src = await getFileSha(cfg, full);
   if (src && src.dir) throw new GhError('目标是目录，无法按文件删除', 422);
-  const commit = await commitTree(cfg, message || `删除 ${full.slice(cfg.dir.length + 1)}`, () => [
+  const commit = await commitEntries(cfg, message || `删除 ${full.slice(cfg.dir.length + 1)}`, () => [
     { path: full, mode: '100644', type: 'blob', sha: null },
   ]);
   return { commit: commit.sha };
@@ -231,7 +247,7 @@ export async function deleteRepoFile(cfg, fullPath, { message } = {}) {
   requireToken(cfg);
   const cur = await readTextFileAt(cfg, fullPath, cfg.branch);
   if (!cur) return { unchanged: true };
-  const commit = await commitTree(cfg, message || `删除 ${fullPath}`, () => [
+  const commit = await commitEntries(cfg, message || `删除 ${fullPath}`, () => [
     { path: fullPath, mode: '100644', type: 'blob', sha: null },
   ]);
   return { commit: commit.sha };
@@ -264,7 +280,7 @@ export async function syncTextFile(cfg, fullPath, text, { message, merge } = {})
   requireToken(cfg);
   let finalText = text;
   try {
-    const commit = await commitTree(cfg, message || `更新 ${fullPath}`, async (parent) => {
+    const commit = await commitEntries(cfg, message || `更新 ${fullPath}`, async (parent) => {
       if (merge) {
         const remote = await readTextFileAt(cfg, fullPath, parent.sha);
         const res = merge(remote ? remote.text : null);
@@ -285,6 +301,157 @@ export async function syncTextFile(cfg, fullPath, text, { message, merge } = {})
     if (e && e.kind === 'unchanged') return { unchanged: true, text: finalText };
     throw e;
   }
+}
+
+async function putBlob(cfg, text) {
+  const bytes = new TextEncoder().encode(String(text));
+  const blobRes = await api(cfg, `${repoPath(cfg)}/git/blobs`, { method: 'POST', body: { content: bytesToBase64(bytes), encoding: 'base64' }, what: '写入文件' });
+  const blob = await blobRes.json();
+  return blob.sha;
+}
+
+/** 创建仓库任意路径的新文本文件（路径唯一时用，例如一条分享消息） */
+export async function createTextFile(cfg, fullPath, text, { message } = {}) {
+  requireToken(cfg);
+  const sha = await putBlob(cfg, text);
+  const commit = await commitEntries(cfg, message || `创建 ${fullPath}`, () => [{ path: fullPath, mode: '100644', type: 'blob', sha }]);
+  return { commit: commit.sha, path: fullPath };
+}
+
+/** 移动仓库任意路径的文本文件（目标已存在则不覆盖） */
+export async function moveRepoFile(cfg, oldPath, newPath, { message } = {}) {
+  requireToken(cfg);
+  if (oldPath === newPath) return { unchanged: true };
+  const old = await readTextFileAt(cfg, oldPath, cfg.branch);
+  if (!old) return { unchanged: true, missing: true };
+  const dst = await readTextFileAt(cfg, newPath, cfg.branch);
+  if (dst) return { unchanged: true, exists: true };
+  const sha = await putBlob(cfg, old.text);
+  const commit = await commitEntries(cfg, message || `移动 ${oldPath} → ${newPath}`, () => [
+    { path: newPath, mode: '100644', type: 'blob', sha },
+    { path: oldPath, mode: '100644', type: 'blob', sha: null },
+  ]);
+  return { commit: commit.sha };
+}
+
+// ---------- 用户注册表（.reader/_users.json） ----------
+export const REGISTRY_PATH = '.reader/_users.json';
+
+/** 读取用户注册表；远端文件不存在返回空表 */
+export async function readRegistry(cfg) {
+  const r = await readTextFileAt(cfg, REGISTRY_PATH, cfg.branch);
+  const reg = parseUserRegistry(r ? r.text : '');
+  if (reg === null) throw new GhError(`远端用户注册表不是合法 JSON：${REGISTRY_PATH}`, 422);
+  return reg;
+}
+
+/**
+ * 注册新用户名，或把旧用户名改名为新用户名（一个提交原子完成）：
+ * - 查重（不区分大小写）：已被别人占用则抛 kind='taken'
+ * - 改名时同时移动 books/_users/<旧>/* → books/_users/<新>/* 和 .reader/<旧>/state.json → .reader/<新>/state.json
+ * 并发抢占：后提交者的分支更新失败后自动重试，在重试里重新读取注册表再查重。
+ */
+export async function claimUser(cfg, name, { oldName } = {}) {
+  requireToken(cfg);
+  const target = String(name || '').trim();
+  if (!isValidUser(target)) throw new GhError('用户名格式不正确：2–24 个字符，可用中英文、数字、_ 和 -，不能以 _ 开头', 422, 'bad-name');
+  const old = String(oldName || '').trim();
+  const renaming = !!old && old !== target;
+  let movedFiles = 0;
+  let movedState = false;
+  let skippedExisting = 0;
+  let finalReg = null;
+  const message = renaming ? `用户改名：${old} → ${target}` : `注册用户：${target}`;
+  const commit = await commitEntries(cfg, message, async (parent) => {
+    movedFiles = 0; movedState = false; skippedExisting = 0;
+    const regText = await readTextFileAt(cfg, REGISTRY_PATH, parent.sha);
+    const reg = parseUserRegistry(regText ? regText.text : '');
+    if (reg === null) throw new GhError(`远端用户注册表不是合法 JSON：${REGISTRY_PATH}`, 422);
+    if (registryHas(reg, target)) {
+      const owner = Object.keys(reg.users).find((k) => sameUser(k, target));
+      if (!renaming || !sameUser(owner, old)) throw new GhError(`用户名「${target}」已被占用，请换一个`, 409, 'taken');
+    }
+    let next = reg;
+    let createdAt = Date.now();
+    if (renaming) {
+      for (const k of Object.keys(reg.users)) if (sameUser(k, old)) createdAt = reg.users[k].createdAt || createdAt;
+      next = registryRemove(reg, old);
+    }
+    next = registryAdd(next, target, createdAt);
+    finalReg = next;
+    const entries = [{ path: REGISTRY_PATH, mode: '100644', type: 'blob', sha: await putBlob(cfg, JSON.stringify(next, null, 2) + '\n') }];
+    if (renaming) {
+      const oldPrefix = joinPath(cfg.dir, personalDir(old)) + '/';
+      const newPrefix = joinPath(cfg.dir, personalDir(target)) + '/';
+      const treeRes = await api(cfg, `${repoPath(cfg)}/git/trees/${enc(parent.tree.sha)}?recursive=1`, { what: '读取目录树' });
+      const treeJson = await treeRes.json();
+      const blobs = (treeJson.tree || []).filter((e) => e && e.type === 'blob' && e.path);
+      const allPaths = new Set(blobs.map((e) => e.path));
+      for (const e of blobs) {
+        if (!e.path.startsWith(oldPrefix)) continue;
+        const dst = newPrefix + e.path.slice(oldPrefix.length);
+        if (allPaths.has(dst)) { skippedExisting++; continue; }
+        entries.push({ path: dst, mode: '100644', type: 'blob', sha: e.sha });
+        entries.push({ path: e.path, mode: '100644', type: 'blob', sha: null });
+        movedFiles++;
+      }
+      const oldState = `.reader/${old}/state.json`;
+      const newState = `.reader/${target}/state.json`;
+      const oldText = await readTextFileAt(cfg, oldState, parent.sha);
+      if (oldText) {
+        if (allPaths.has(newState)) skippedExisting++;
+        else {
+          entries.push({ path: newState, mode: '100644', type: 'blob', sha: await putBlob(cfg, oldText.text) });
+          entries.push({ path: oldState, mode: '100644', type: 'blob', sha: null });
+          movedState = true;
+        }
+      }
+    }
+    return entries;
+  });
+  return { commit: commit.sha, registry: finalReg, movedFiles, movedState, skippedExisting };
+}
+
+// ---------- 提交历史（操作记录与撤销） ----------
+/** 最近提交列表（可按路径过滤） */
+export async function listCommits(cfg, { path = '', perPage = 30 } = {}) {
+  const q = [`sha=${enc(cfg.branch)}`, `per_page=${perPage}`];
+  if (path) q.push(`path=${enc(path)}`);
+  const res = await api(cfg, `${repoPath(cfg)}/commits?${q.join('&')}`, { what: '读取操作记录', retries: 1 });
+  const arr = await res.json();
+  return (arr || []).map((c) => ({
+    sha: c.sha,
+    message: (c.commit && c.commit.message) || '',
+    date: (c.commit && c.commit.author && c.commit.author.date) || '',
+  }));
+}
+
+/** 单个提交详情（含改动的文件列表与父提交） */
+export async function getCommit(cfg, sha) {
+  const res = await api(cfg, `${repoPath(cfg)}/commits/${enc(sha)}`, { what: '读取提交', retries: 1 });
+  const j = await res.json();
+  return {
+    sha: j.sha,
+    message: (j.commit && j.commit.message) || '',
+    authorName: (j.commit && j.commit.author && j.commit.author.name) || '',
+    authorLogin: (j.author && j.author.login) || '',
+    date: (j.commit && j.commit.author && j.commit.author.date) || '',
+    parents: (j.parents || []).map((p) => ({ sha: p.sha })),
+    files: (j.files || []).map((f) => ({ filename: f.filename, status: f.status, previous_filename: f.previous_filename || '' })),
+  };
+}
+
+/** 按 tree sha 读取递归目录树 */
+export async function getTreeBySha(cfg, treeSha) {
+  const res = await api(cfg, `${repoPath(cfg)}/git/trees/${enc(treeSha)}?recursive=1`, { what: '读取目录树', retries: 1 });
+  return res.json();
+}
+
+/** 读取某个提交对应的递归目录树 */
+export async function getCommitTree(cfg, ref) {
+  const res = await api(cfg, `${repoPath(cfg)}/git/commits/${enc(ref)}`, { what: '读取提交', retries: 1 });
+  const j = await res.json();
+  return getTreeBySha(cfg, j.tree.sha);
 }
 
 /** 读取仓库网页地址 */

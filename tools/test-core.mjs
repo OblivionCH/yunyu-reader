@@ -9,6 +9,9 @@ import {
   isIgnoredPath, parseTree, decodeText, isChapterTitle, buildSections, bytesToBase64, base64ToBytes,
   formatBytes, uniqueName, hashStr, coverPalette, SUPPORTED_ACCEPT,
   mergeSyncState, canonicalSyncState, emptySyncState, isValidSpace, normalizeSpace,
+  isValidUser, normalizeUser, sameUser, personalDir, parseUserRegistry, registryHas, registryAdd, registryRemove,
+  gitBlobSha, classifyDest, treeBlobMap, computeUndoEntries, msgVisibleTo, msgRecipients, filterMessages,
+  MSG_NOTE_MAX, MSG_TTL_DAYS,
 } from '../web/js/core.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -229,4 +232,184 @@ test('云同步：LWW 合并、墓碑与过期清理', () => {
   const b = { version: 1, updatedAt: 999, progress: { y: { updatedAt: 3, percent: 0.2 }, x: { percent: 0.1, updatedAt: 2 } }, marks: {} };
   assert.equal(canonicalSyncState(a), canonicalSyncState(b));
   assert.equal(emptySyncState().progress && Object.keys(emptySyncState().progress).length, 0);
+});
+
+
+// ---------- v0.3：用户 / 个人上传区 / 查重 / 撤销 / 消息 ----------
+test('用户名校验、大小写与个人上传区目录', () => {
+  assert.equal(isValidUser('ab'), true);
+  assert.equal(isValidUser('小明'), true);
+  assert.equal(isValidUser('a-b_c9'), true);
+  assert.equal(isValidUser('a'), false);
+  assert.equal(isValidUser('_ab'), false);
+  assert.equal(isValidUser('.ab'), false);
+  assert.equal(isValidUser('a b'), false);
+  assert.equal(isValidUser('a/b'), false);
+  assert.equal(isValidUser('a'.repeat(24)), true);
+  assert.equal(isValidUser('a'.repeat(25)), false);
+  assert.equal(normalizeUser('  小明  '), '小明');
+  assert.equal(normalizeUser('_bad'), '');
+  assert.equal(sameUser('Alice', 'alice'), true);
+  assert.equal(sameUser('小明', '小明'), true);
+  assert.equal(sameUser('a', 'b'), false);
+  assert.equal(personalDir('alice'), '_users/alice');
+  assert.equal(personalDir('alice', '小说/科幻'), '_users/alice/小说/科幻');
+  assert.equal(personalDir('alice', '  /  '), '_users/alice');
+});
+
+test('用户注册表：解析、查重、增删（不区分大小写）', () => {
+  const empty = parseUserRegistry('');
+  assert.deepEqual(empty, { version: 1, users: {} });
+  assert.equal(parseUserRegistry('not json'), null);
+  assert.equal(parseUserRegistry('[1,2]'), null);
+  const reg = parseUserRegistry(JSON.stringify({ version: 1, users: { alice: { createdAt: 10, updatedAt: 10 }, '_bad': { createdAt: 1 }, '小明': { createdAt: 20 } } }));
+  assert.deepEqual(Object.keys(reg.users).sort(), ['alice', '小明'].sort());
+  assert.equal(registryHas(reg, 'ALICE'), true);
+  assert.equal(registryHas(reg, 'bob'), false);
+  const added = registryAdd(reg, 'Alice', 99);
+  assert.deepEqual(Object.keys(added.users), ['小明', 'Alice'], '同名（不同大小写）替换为新写法');
+  assert.equal(added.users.Alice.createdAt, 99);
+  const added2 = registryAdd(reg, 'bob', 50);
+  assert.equal(registryHas(added2, 'BOB'), true);
+  assert.equal(registryHas(added2, 'alice'), true);
+  const removed = registryRemove(added2, 'ALICE');
+  assert.equal(registryHas(removed, 'alice'), false);
+  assert.equal(registryHas(removed, 'bob'), true);
+  assert.equal(registryHas(reg, 'alice'), true, '原对象不被修改');
+});
+
+test('parseTree：只保留自己的个人上传区', () => {
+  const tree = {
+    tree: [
+      { path: 'books/公用/c.txt', type: 'blob', size: 10, sha: 'sc' },
+      { path: 'books/公用/子/d.txt', type: 'blob', size: 10, sha: 'sd' },
+      { path: 'books/_users/alice/小说/a.txt', type: 'blob', size: 20, sha: 'sa' },
+      { path: 'books/_users/alice/根.md', type: 'blob', size: 20, sha: 'sm' },
+      { path: 'books/_users/alice/.hidden/x.txt', type: 'blob', size: 20, sha: 'sh' },
+      { path: 'books/_users/bob/b.txt', type: 'blob', size: 30, sha: 'sb' },
+      { path: 'books/_users/README.md', type: 'blob', size: 30, sha: 'sr' },
+      { path: 'books/_README.md', type: 'blob', size: 30, sha: 'sx' },
+    ],
+  };
+  const pub = parseTree(tree, 'books');
+  assert.deepEqual(pub.map((x) => x.path).sort(), ['公用/c.txt', '公用/子/d.txt'].sort());
+  assert.equal(pub.every((x) => x.personal === false), true);
+
+  const mine = parseTree(tree, 'books', { user: 'alice' });
+  assert.deepEqual(mine.map((x) => x.path).sort(), ['_users/alice/小说/a.txt', '_users/alice/根.md', '公用/c.txt', '公用/子/d.txt'].sort());
+  const a = mine.find((x) => x.name === 'a.txt');
+  assert.equal(a.personal, true);
+  assert.equal(a.folder, '小说');
+  assert.equal(a.dir, '_users/alice/小说');
+  assert.equal(a.path, '_users/alice/小说/a.txt');
+  const m = mine.find((x) => x.name === '根.md');
+  assert.equal(m.folder, '');
+  assert.equal(m.dir, '_users/alice');
+  assert.equal(m.personal, true);
+  assert.equal(mine.some((x) => x.name === 'b.txt'), false, '别人的个人区不可见');
+  // 没设用户名时不显示任何个人区
+  assert.equal(parseTree(tree, 'books', { user: '' }).some((x) => x.personal), false);
+});
+
+test('gitBlobSha 与 GitHub blob sha 一致', async () => {
+  const enc = new TextEncoder();
+  assert.equal(await gitBlobSha(enc.encode('hello\n')), 'ce013625030ba8dba906f756967f9e9ca394464a');
+  assert.equal(await gitBlobSha(new Uint8Array(0)), 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391');
+});
+
+test('classifyDest：公用查重与个人区只查同名', () => {
+  const existing = [
+    { name: 'a.txt', folder: '', sha: 's1', path: 'a.txt' },
+    { name: 'b.txt', folder: 'pub', sha: 's2', path: 'pub/b.txt' },
+  ];
+  const pub = classifyDest([
+    { name: 'a.txt', sha: 's1' },
+    { name: 'a.txt', sha: 'sX' },
+    { name: 'c.txt', sha: 's2' },
+    { name: 'd.txt', sha: 's3' },
+    { name: 'b.txt', sha: 's2' },
+  ], existing, '', 'public');
+  assert.equal(pub[0].status, 'exists');
+  assert.equal(pub[0].same.path, 'a.txt');
+  assert.equal(pub[1].status, 'rename');
+  assert.equal(pub[1].conflictName, 'a.txt');
+  assert.equal(pub[2].status, 'dup');
+  assert.equal(pub[2].same.path, 'pub/b.txt');
+  assert.equal(pub[2].conflictName, '');
+  assert.equal(pub[3].status, 'new');
+  assert.equal(pub[4].status, 'dup', '公用库任意位置有相同内容都算重复');
+
+  const pub2 = classifyDest([{ name: 'b.txt', sha: 's2' }, { name: 'b.txt', sha: 's9' }], existing, 'pub', 'public');
+  assert.equal(pub2[0].status, 'exists');
+  assert.equal(pub2[1].status, 'rename');
+
+  const mine = classifyDest([
+    { name: 'a.txt', sha: 's1' },
+    { name: 'a.txt', sha: 's2' },
+    { name: 'z.txt', sha: 's2' },
+  ], existing, '', 'personal');
+  assert.equal(mine[0].status, 'exists');
+  assert.equal(mine[1].status, 'rename', '个人区同名不同内容要改名');
+  assert.equal(mine[2].status, 'new', '个人区不按内容跨路径查重');
+});
+
+test('computeUndoEntries：反向变更、跳过后续修改、忽略已撤销', () => {
+  const T = (obj) => ({ tree: Object.entries(obj).map(([p, sha]) => ({ path: p, type: 'blob', sha })) });
+  const parent = T({ 'books/a.txt': 'sA', 'books/old.txt': 'sO', '.reader/x/state.json': 'r1' });
+  const commit = T({ 'books/a.txt': 'sA2', 'books/new.txt': 'sN', '.reader/x/state.json': 'r2' });
+  const head = commit;
+
+  const r1 = computeUndoEntries(parent, commit, head, 'books');
+  const map1 = Object.fromEntries(r1.entries.map((e) => [e.path, e.sha]));
+  assert.deepEqual(map1, { 'books/a.txt': 'sA', 'books/new.txt': null, 'books/old.txt': 'sO' });
+  assert.equal(r1.skipped.length, 0, '书库目录之外的 .reader 变更不参与撤销');
+  assert.equal(treeBlobMap(parent, 'books').get('books/a.txt'), 'sA');
+
+  // 后续有人又改了 a.txt → 跳过 a.txt
+  const head2 = T({ 'books/a.txt': 'sA3', 'books/new.txt': 'sN' });
+  const r2 = computeUndoEntries(parent, commit, head2, 'books');
+  const map2 = Object.fromEntries(r2.entries.map((e) => [e.path, e.sha]));
+  assert.deepEqual(map2, { 'books/new.txt': null, 'books/old.txt': 'sO' });
+  assert.deepEqual(r2.skipped.map((s) => s.path), ['books/a.txt']);
+  // 被删的路径后来又被别人以不同内容重建 → 同样跳过
+  const head2b = T({ 'books/a.txt': 'sA2', 'books/new.txt': 'sN', 'books/old.txt': 'sO2' });
+  const r2b = computeUndoEntries(parent, commit, head2b, 'books');
+  assert.deepEqual(Object.fromEntries(r2b.entries.map((e) => [e.path, e.sha])), { 'books/a.txt': 'sA', 'books/new.txt': null });
+  assert.deepEqual(r2b.skipped.map((s) => s.path), ['books/old.txt']);
+
+  // 已经撤销过（回到 parent 状态）→ 无可撤销
+  const head3 = parent;
+  const r3 = computeUndoEntries(parent, commit, head3, 'books');
+  assert.equal(r3.entries.length, 0);
+  assert.equal(r3.skipped.length, 0);
+
+  // 撤销提交本身可再撤销：parent=commit, commit=undo, head=undo → 恢复 commit 状态
+  const undoTree = T({ 'books/a.txt': 'sA', 'books/old.txt': 'sO', '.reader/x/state.json': 'r2' });
+  const r4 = computeUndoEntries(commit, undoTree, undoTree, 'books');
+  const map4 = Object.fromEntries(r4.entries.map((e) => [e.path, e.sha]));
+  assert.deepEqual(map4, { 'books/a.txt': 'sA2', 'books/new.txt': 'sN', 'books/old.txt': null });
+});
+
+test('分享消息：可见性、收件人与 60 天有效期', () => {
+  const now = 1_700_000_000_000;
+  const day = 24 * 3600 * 1000;
+  const mk = (id, to, daysAgo) => ({ id, from: 'alice', to, type: 'share', note: '', createdAt: now - daysAgo * day, book: { path: 'a.txt', title: 'A' } });
+  const all = [
+    mk('m1', '*', 1),
+    mk('m2', 'bob', 2),
+    mk('m3', ['bob', 'Carol'], 3),
+    mk('m4', 'dave', 4),
+    mk('m5', 'bob', 61),
+  ];
+  assert.equal(msgVisibleTo(all[0], 'anyone'), true);
+  assert.equal(msgVisibleTo(all[1], 'BOB'), true);
+  assert.equal(msgVisibleTo(all[1], 'alice'), false);
+  assert.equal(msgVisibleTo(all[2], 'carol'), true);
+  assert.deepEqual(msgRecipients(all[0]), ['所有人']);
+  assert.deepEqual(msgRecipients(all[2]), ['bob', 'Carol']);
+  assert.deepEqual(filterMessages(all, 'bob', now).map((m) => m.id), ['m1', 'm2', 'm3']);
+  assert.deepEqual(filterMessages(all, 'alice', now).map((m) => m.id), ['m1'], '自己的定向分享不会出现在自己收件箱');
+  assert.equal(filterMessages(all, 'bob', now + 60 * day).some((m) => m.id === 'm1'), false, '超过 60 天不再显示');
+  assert.equal(MSG_TTL_DAYS, 60);
+  assert.equal(MSG_NOTE_MAX, 200);
 });

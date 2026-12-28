@@ -1,6 +1,6 @@
 // 云屿读书 · 本机状态存储（localStorage）：GitHub 配置、阅读偏好、进度、书签、书架缓存、同步配置
-import { lsGet, lsSet } from './util.js';
-import { clamp, normalizeSpace, SYNC_VERSION, emptySyncState } from './core.js';
+import { lsGet, lsSet, lsDel } from './util.js';
+import { clamp, normalizeSpace, normalizeUser, SYNC_VERSION, emptySyncState } from './core.js';
 
 const K = {
   gh: 'yy_reader_gh',
@@ -11,6 +11,9 @@ const K = {
   sync: 'yy_reader_sync',
   tomb: 'yy_reader_tomb',
   syncStatus: 'yy_reader_sync_status',
+  user: 'yy_reader_user',
+  registry: 'yy_reader_registry',
+  msgs: 'yy_reader_msgs',
 };
 
 export const DEFAULT_GH = { owner: 'OblivionCH', repo: 'yunyu-reader', branch: 'main', dir: 'books', token: '' };
@@ -331,26 +334,63 @@ export function applyMergedSyncState(merged) {
 }
 
 // ---------- 云同步配置与状态 ----------
+// 同步空间跟随用户名（.reader/<用户名>/state.json）；未设置用户名时沿用旧的空间名（默认 default）
 export const DEFAULT_SYNC = { enabled: true, space: 'default' };
 
 export function getSyncCfg() {
   const raw = lsGet(K.sync, {}) || {};
+  const user = getUser();
   return {
     enabled: raw.enabled !== false,
-    space: normalizeSpace(raw.space || 'default'),
+    space: user || normalizeSpace(raw.space || 'default'),
   };
 }
 
 export function setSyncCfg(patch = {}) {
   const next = { ...getSyncCfg(), ...patch };
   next.enabled = next.enabled !== false;
-  next.space = normalizeSpace(next.space);
+  // 设置了用户名后空间名由用户名决定；未设置时才允许手动指定
+  next.space = getUser() ? getUser() : normalizeSpace(next.space);
   lsSet(K.sync, next);
   return next;
 }
 
 export function getSyncStatus() { return lsGet(K.syncStatus, null); }
 export function setSyncStatus(st) { lsSet(K.syncStatus, st); }
+
+// ---------- 当前用户名（= 个人上传区目录 = 同步空间） ----------
+export function getUser() {
+  const u = normalizeUser(lsGet(K.user, ''));
+  return u;
+}
+
+export function setUser(name) {
+  const u = normalizeUser(name);
+  if (u) lsSet(K.user, u); else lsDel(K.user);
+  return u;
+}
+
+// ---------- 用户注册表缓存（.reader/_users.json 的最近一次内容） ----------
+export function getRegistryCache() {
+  const raw = lsGet(K.registry, null);
+  if (!raw || typeof raw !== 'object' || !raw.users) return { version: 1, users: {} };
+  return raw;
+}
+export function setRegistryCache(reg) {
+  if (reg && typeof reg === 'object' && reg.users) lsSet(K.registry, reg);
+}
+
+// ---------- 分享消息缓存（.reader/_msg/*.json 的内容 + 本机已读） ----------
+export function getMsgCache() {
+  const raw = lsGet(K.msgs, null) || {};
+  return {
+    items: raw.items && typeof raw.items === 'object' && !Array.isArray(raw.items) ? raw.items : {},
+    read: Array.isArray(raw.read) ? raw.read : [],
+  };
+}
+export function setMsgCache({ items, read }) {
+  lsSet(K.msgs, { items: items || {}, read: read || [] });
+}
 
 // ---------- GitHub 书架缓存 ----------
 export function getShelfCache() { return lsGet(K.cache, null); }

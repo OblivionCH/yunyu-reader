@@ -102,22 +102,94 @@ export function isIgnoredPath(rel) {
   return p.split('/').some((seg) => seg.startsWith('.') || seg.startsWith('_'));
 }
 
-/** 解析 GitHub git/trees?recursive=1 的返回，取出书库目录下的书 */
-export function parseTree(tree, shelfDir = 'books') {
+// ---------- 用户（= 个人上传区目录 = 同步空间） ----------
+export const PERSONAL_ROOT = '_users';
+const USER_RE = /^[A-Za-z0-9\u4e00-\u9fa5][A-Za-z0-9_\-\u4e00-\u9fa5]{1,23}$/;
+
+/** 用户名：2–24 个字符，中英文、数字、_、-，不能以 _ 或 . 开头 */
+export function isValidUser(s) {
+  return USER_RE.test(String(s || '').trim());
+}
+
+export function normalizeUser(raw) {
+  const s = String(raw || '').trim();
+  return isValidUser(s) ? s : '';
+}
+
+export function sameUser(a, b) {
+  return String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+}
+
+/** 个人上传区目录（相对书库目录）：_users/<用户名>[/<子目录>] */
+export function personalDir(user, folder = '') {
+  const base = `${PERSONAL_ROOT}/${String(user || '').trim()}`;
+  const sub = normalizeFolder(folder || '');
+  return sub ? `${base}/${sub}` : base;
+}
+
+/** 解析用户注册表（.reader/_users.json）；非法 JSON 返回 null */
+export function parseUserRegistry(text) {
+  if (!text) return { version: 1, users: {} };
+  try {
+    const j = JSON.parse(text);
+    if (!j || typeof j !== 'object' || Array.isArray(j)) return null;
+    const users = {};
+    for (const [k, v] of Object.entries(j.users && typeof j.users === 'object' && !Array.isArray(j.users) ? j.users : {})) {
+      const name = String(k || '').trim();
+      if (!isValidUser(name)) continue;
+      users[name] = {
+        createdAt: Number(v && v.createdAt) || 0,
+        updatedAt: Number(v && v.updatedAt) || 0,
+      };
+    }
+    return { version: 1, users };
+  } catch { return null; }
+}
+
+export function registryHas(reg, name) {
+  return Object.keys((reg && reg.users) || {}).some((k) => sameUser(k, name));
+}
+
+export function registryAdd(reg, name, now = Date.now()) {
+  const users = { ...((reg && reg.users) || {}) };
+  for (const k of Object.keys(users)) if (sameUser(k, name)) delete users[k];
+  users[name] = { createdAt: now, updatedAt: now };
+  return { version: 1, users };
+}
+
+export function registryRemove(reg, name) {
+  const users = { ...((reg && reg.users) || {}) };
+  for (const k of Object.keys(users)) if (sameUser(k, name)) delete users[k];
+  return { version: 1, users };
+}
+
+/** 解析 GitHub git/trees?recursive=1 的返回，取出书库目录下的书
+ *  opts.user 给定时，额外保留该用户自己的个人上传区（_users/<user>/…），并把 path 保持为书库内相对路径 */
+export function parseTree(tree, shelfDir = 'books', opts = {}) {
   const dir = normalizeFolder(shelfDir);
   const prefix = dir ? `${dir}/` : '';
+  const user = String((opts && opts.user) || '').trim();
+  const pRoot = user ? `${PERSONAL_ROOT}/${user}/` : '';
   const out = [];
   for (const e of (tree && tree.tree) || []) {
     if (!e || e.type !== 'blob' || !e.path) continue;
     if (prefix && !e.path.startsWith(prefix)) continue;
     const rel = prefix ? e.path.slice(prefix.length) : e.path;
-    if (!rel || isIgnoredPath(rel)) continue;
-    const info = detectFormat(rel);
+    if (!rel) continue;
+    let personal = false;
+    let sub = rel;
+    if (pRoot && rel.startsWith(pRoot)) { personal = true; sub = rel.slice(pRoot.length); }
+    if (!sub || isIgnoredPath(sub)) continue;
+    if (!personal && isIgnoredPath(rel)) continue;
+    const info = detectFormat(sub);
     if (!info) continue;
+    const folder = dirname(sub);
     out.push({
       path: rel,
-      folder: dirname(rel),
-      name: basename(rel),
+      dir: personal ? personalDir(user, folder) : folder,
+      folder,
+      personal,
+      name: basename(sub),
       size: Number(e.size) || 0,
       sha: e.sha || '',
       format: info.format,
@@ -318,6 +390,118 @@ export function canonicalSyncState(state) {
     progress: sortObj(s.progress),
     marks: sortObj(s.marks),
   });
+}
+
+// ---------- 内容哈希（GitHub blob sha）与查重 / 撤销 / 消息 ----------
+/** 计算与 GitHub blob sha 一致的内容哈希（sha1("blob <len>\\0" + bytes)）；环境不支持时返回 '' */
+export async function gitBlobSha(bytes) {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const subtle = (typeof crypto !== 'undefined' && crypto.subtle) || null;
+  if (!subtle) return '';
+  const header = new TextEncoder().encode(`blob ${b.length}\0`);
+  const buf = new Uint8Array(header.length + b.length);
+  buf.set(header, 0);
+  buf.set(b, header.length);
+  const d = await subtle.digest('SHA-1', buf);
+  return Array.from(new Uint8Array(d)).map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * 判断一批待上传 / 发布文件与目标位置已有书的冲突。
+ * items: [{name, sha}]；existing: [{name, folder, sha, path}]；targetFolder: 目标目录（显示目录）
+ * scope: 'public'（同内容全库查重）| 'personal'（只查同名）
+ * 每项返回 status：
+ *  new      无冲突，直接上传
+ *  rename   同名不同内容（或同名不同路径），需要用户改名
+ *  dup      公用书库里已有相同内容（另一路径），默认跳过，可勾选“仍要副本”
+ *  exists   同路径同内容，已存在，直接跳过
+ */
+export function classifyDest(items, existing, targetFolder, scope = 'public') {
+  const atTarget = existing.filter((b) => (b.folder || '') === (targetFolder || ''));
+  const names = new Set(atTarget.map((b) => b.name));
+  const bySha = new Map();
+  if (scope === 'public') for (const b of existing) if (b.sha && !bySha.has(b.sha)) bySha.set(b.sha, b);
+  return (items || []).map((it) => {
+    const same = scope === 'public' && it.sha ? bySha.get(it.sha) : null;
+    const nameHit = names.has(it.name);
+    if (scope === 'personal') {
+      if (nameHit) {
+        const b = atTarget.find((x) => x.name === it.name);
+        if (b && it.sha && b.sha === it.sha) return { ...it, status: 'exists', same: b };
+        return { ...it, status: 'rename', conflictName: it.name };
+      }
+      return { ...it, status: 'new' };
+    }
+    if (same && (same.folder || '') === (targetFolder || '') && same.name === it.name) return { ...it, status: 'exists', same };
+    if (same) return { ...it, status: 'dup', same, conflictName: nameHit ? it.name : '' };
+    if (nameHit) return { ...it, status: 'rename', conflictName: it.name };
+    return { ...it, status: 'new' };
+  });
+}
+
+/** 把 git/trees?recursive=1 的结果映射为 书库目录下的 path → blob sha */
+export function treeBlobMap(tree, shelfDir = 'books') {
+  const dir = normalizeFolder(shelfDir);
+  const prefix = dir ? `${dir}/` : '';
+  const map = new Map();
+  for (const e of (tree && tree.tree) || []) {
+    if (!e || e.type !== 'blob' || !e.path) continue;
+    if (prefix && !e.path.startsWith(prefix)) continue;
+    map.set(e.path, e.sha || '');
+  }
+  return map;
+}
+
+/**
+ * 计算撤销一次提交需要的反向变更（只涉及书库目录下的文件）：
+ * parentTree（提交前）、commitTree（提交后）、headTree（当前）三棵树（git/trees?recursive=1 的返回）。
+ * 返回 { entries: [{path, sha|null}], skipped: [{path, reason}] }
+ * 提交后又被别人改过的路径跳过；已经是撤销后状态的路径忽略。
+ */
+export function computeUndoEntries(parentTree, commitTree, headTree, shelfDir = 'books') {
+  const p = treeBlobMap(parentTree, shelfDir);
+  const c = treeBlobMap(commitTree, shelfDir);
+  const h = treeBlobMap(headTree, shelfDir);
+  const entries = [];
+  const skipped = [];
+  const paths = Array.from(new Set([...p.keys(), ...c.keys()])).sort();
+  for (const path of paths) {
+    const oldSha = p.has(path) ? p.get(path) : null;
+    const newSha = c.has(path) ? c.get(path) : null;
+    if (oldSha === newSha) continue;
+    const headSha = h.has(path) ? h.get(path) : null;
+    if (headSha === oldSha) continue; // 已处于撤销后的状态
+    if (headSha === newSha) entries.push({ path, sha: oldSha });
+    else skipped.push({ path, reason: '提交后又被修改过' });
+  }
+  return { entries, skipped };
+}
+
+// ---------- 分享消息（.reader/_msg/<id>.json） ----------
+export const MSG_ROOT = '.reader/_msg';
+export const MSG_TTL_DAYS = 60;
+export const MSG_NOTE_MAX = 200;
+
+export function msgVisibleTo(msg, user) {
+  if (!msg) return false;
+  const to = msg.to;
+  if (to === '*') return true;
+  const list = Array.isArray(to) ? to : [to];
+  return list.some((n) => sameUser(n, user));
+}
+
+export function msgRecipients(msg) {
+  if (!msg) return [];
+  if (msg.to === '*') return ['所有人'];
+  return Array.isArray(msg.to) ? msg.to : [msg.to];
+}
+
+/** 过滤出某人可见、且在有效期内的消息（按时间倒序） */
+export function filterMessages(items, user, now = Date.now(), ttlDays = MSG_TTL_DAYS) {
+  const min = now - ttlDays * 24 * 3600 * 1000;
+  return (items || [])
+    .filter((m) => m && m.id && (Number(m.createdAt) || 0) >= min && msgVisibleTo(m, user))
+    .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
 }
 
 // ---------- 其他工具 ----------
