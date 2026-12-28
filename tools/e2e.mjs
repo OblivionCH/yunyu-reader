@@ -320,6 +320,10 @@ async function main() {
     await sleep(200);
     const epubToc = await ev(`return Array.from(document.querySelectorAll('.toc-sheet .toc-item')).map(e => e.textContent.trim())`);
     check(epubToc.length === 4 && epubToc[0].includes('第一章'), `EPUB 目录 4 章（${epubToc.join(' / ')}）`);
+    const epubTocActive = await ev(`
+      const a = document.querySelector('.toc-sheet .toc-item.active');
+      return a ? { label: a.querySelector('.toc-label').textContent, prog: !!a.querySelector('.toc-prog i') } : null`);
+    check(!!epubTocActive && epubTocActive.prog, `EPUB 目录高亮当前章并显示本章进度细线（${epubTocActive ? epubTocActive.label : '无'}）`);
     await clickText('.toc-sheet .toc-item', '第三章 夜航');
     await waitFor(`document.getElementById('rd-sub').textContent.includes('第三章')`, 5000, 'epub jump ch3');
     check(true, 'EPUB 目录跳转到第三章');

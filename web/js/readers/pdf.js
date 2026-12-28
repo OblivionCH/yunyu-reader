@@ -214,11 +214,32 @@ export async function createPdf(ctx) {
     curFraction = frac;
     const percent = clamp((curPage - 1 + frac) / numPages, 0, 1);
     const pageText = `第 ${curPage} / ${numPages} 页`;
+    // 目录当前项（最后一个起始页 ≤ 当前页的条目）与该章内进度
+    let secIndex = -1;
+    let secProgress = 0;
+    if (toc && toc.length) {
+      for (let i = 0; i < toc.length; i++) {
+        const t = Number(toc[i].target) || 0;
+        if (t && t <= curPage) secIndex = i;
+      }
+      if (secIndex >= 0) {
+        const startPage = Number(toc[secIndex].target) || 1;
+        let endPage = numPages + 1;
+        for (let i = secIndex + 1; i < toc.length; i++) {
+          const t = Number(toc[i].target) || 0;
+          if (t > startPage) { endPage = t; break; }
+        }
+        // 与 TXT 一致：按「已读页数 / 本章页数」计，刚到章首页也有进度
+        secProgress = clamp((curPage - startPage + 1 + frac) / Math.max(1, endPage - startPage), 0, 1);
+      }
+    }
     cb.onProgress({
       percent,
       label: pageText,
       pageText,
       locator: { page: curPage },
+      secIndex,
+      secProgress,
     });
   }
 

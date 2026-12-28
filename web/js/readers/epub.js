@@ -53,8 +53,11 @@ export async function createEpub(ctx) {
   let locationsReady = false;
   let locationsRunning = false;
   let lastLoc = null;
+  let lastHref = '';
   let starting = false;
   let startToken = 0;
+  let turnDir = 0;
+  let turnTimer = 0;
 
   const mk = window.ePub;
   if (!mk) throw new Error('EPUB 引擎未加载（vendor/epub.min.js）');
@@ -67,19 +70,29 @@ export async function createEpub(ctx) {
 
   book = mk(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
   book.loaded.navigation
-    .then((nav) => { toc = flattenNav(nav && nav.toc); if (!destroyed) cb.onToc(toc.length ? toc : null); })
+    .then((nav) => {
+      toc = flattenNav(nav && nav.toc);
+      if (destroyed) return;
+      cb.onToc(toc.length ? toc : null);
+      // 目录晚于首次定位到达：补一次当前章索引/标签，让目录高亮与进度细线立即可用
+      if (lastLoc && lastHref) {
+        const ti = tocIndexOf(lastHref);
+        lastLoc = { ...lastLoc, secIndex: ti, label: (ti >= 0 ? toc[ti].label : '') || lastLoc.label };
+        cb.onProgress({ ...lastLoc });
+      }
+    })
     .catch(() => { toc = []; if (!destroyed) cb.onToc(null); });
 
-  function labelFor(href) {
-    if (!href) return '';
+  function tocIndexOf(href) {
+    if (!href) return -1;
     const clean = String(href).split('#')[0];
-    let best = null;
-    for (const it of toc) {
-      const t = String(it.target || '').split('#')[0];
+    let best = -1;
+    for (let i = 0; i < toc.length; i++) {
+      const t = String(toc[i].target || '').split('#')[0];
       if (!t) continue;
-      if (t === clean || clean.endsWith('/' + t) || t.endsWith('/' + clean)) best = it;
+      if (t === clean || clean.endsWith('/' + t) || t.endsWith('/' + clean)) best = i;
     }
-    return best ? best.label : '';
+    return best;
   }
 
   function emitProgress(loc) {
@@ -100,8 +113,11 @@ export async function createEpub(ctx) {
     percent = clamp(percent, 0, 1);
     const disp = start.displayed || {};
     const pageText = disp.total ? `本页 ${disp.page} / ${disp.total}` : '';
-    const label = labelFor(start.href) || '正文';
-    lastLoc = { percent, label, pageText, locator: { cfi }, atEnd: !!loc.atEnd };
+    const ti = tocIndexOf(start.href);
+    const label = (ti >= 0 ? toc[ti].label : '') || '正文';
+    const secProgress = disp.total ? clamp((Number(disp.page) || 1) / disp.total, 0, 1) : 0;
+    lastHref = start.href || '';
+    lastLoc = { percent, label, pageText, locator: { cfi }, atEnd: !!loc.atEnd, secIndex: ti, secProgress };
     cb.onProgress({ ...lastLoc });
   }
 
@@ -177,7 +193,17 @@ export async function createEpub(ctx) {
     rendition = r;
     for (const t of THEMES) r.themes.register('yy_' + t.id, themeRules(t));
     applyTypography(r);
-    r.on('relocated', (loc) => { if (r === rendition) emitProgress(loc); });
+    r.on('relocated', (loc) => {
+      if (r !== rendition) return;
+      emitProgress(loc);
+      // 翻页完成（relocated 在 reportLocation 的 rAF 里发出）：播放入场过渡
+      if (turnDir) {
+        const d = turnDir;
+        turnDir = 0;
+        clearTimeout(turnTimer);
+        turnAnim(d);
+      }
+    });
     hookContent(r);
     let ok = true;
     try {
@@ -194,6 +220,14 @@ export async function createEpub(ctx) {
   }
 
   await start(ctx.initial && ctx.initial.locator ? ctx.initial.locator.cfi : null);
+
+  // 翻页轻滑入过渡（epub.js 自身直接改 container.scrollLeft，无法用 CSS 平滑，这里在整页层做位移淡入）
+  function turnAnim(dir) {
+    wrap.classList.remove('turn-next', 'turn-prev');
+    void wrap.offsetWidth;
+    wrap.classList.add(dir > 0 ? 'turn-next' : 'turn-prev');
+  }
+  wrap.addEventListener('animationend', () => wrap.classList.remove('turn-next', 'turn-prev'));
 
   return {
     async applyPrefs(np, nt) {
@@ -214,8 +248,21 @@ export async function createEpub(ctx) {
         } catch (e) { console.warn('apply epub prefs failed', e); }
       }
     },
-    next() { if (rendition) rendition.next().catch(() => {}); },
-    prev() { if (rendition) rendition.prev().catch(() => {}); },
+    next() {
+      if (!rendition) return;
+      // epub.js 的 relocated 在 next() 的 promise 之后才由 rAF 发出，用标志位等下一次定位再播过渡
+      turnDir = 1;
+      clearTimeout(turnTimer);
+      turnTimer = setTimeout(() => { turnDir = 0; }, 900);
+      rendition.next().catch(() => {});
+    },
+    prev() {
+      if (!rendition) return;
+      turnDir = -1;
+      clearTimeout(turnTimer);
+      turnTimer = setTimeout(() => { turnDir = 0; }, 900);
+      rendition.prev().catch(() => {});
+    },
     goTo(target) { if (rendition && target) rendition.display(target).catch(() => {}); },
     goPercent(p) {
       if (!rendition) return;
@@ -228,6 +275,7 @@ export async function createEpub(ctx) {
     destroy() {
       destroyed = true;
       startToken++;
+      clearTimeout(turnTimer);
       try { if (rendition) rendition.destroy(); } catch { /* ignore */ }
       try { book.destroy(); } catch { /* ignore */ }
       wrap.innerHTML = '';

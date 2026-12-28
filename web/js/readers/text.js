@@ -88,10 +88,23 @@ export async function createText(ctx) {
     emit();
   }
 
-  function applyTransform() {
+  function applyTransform(animate) {
     if (!cols) return;
     const W = viewport.clientWidth;
+    cols.classList.toggle('tx-anim', !!animate);
     cols.style.transform = `translate3d(${-page * (W + GAP)}px,0,0)`;
+  }
+
+  // 跨章节翻页：新章节从翻页方向轻滑入（旧章节已切换，无需保留）
+  function slideEnter(dir) {
+    if (!cols || !viewport) return;
+    const step = viewport.clientWidth + GAP;
+    const target = -page * step;
+    cols.classList.remove('tx-anim');
+    cols.style.transform = `translate3d(${dir > 0 ? target + step : target - step}px,0,0)`;
+    void cols.offsetWidth;
+    cols.classList.add('tx-anim');
+    cols.style.transform = `translate3d(${target}px,0,0)`;
   }
 
   function openPagedAt(secIdx, pageIdx, ratio) {
@@ -107,13 +120,13 @@ export async function createText(ctx) {
   }
 
   function pagedNext() {
-    if (page < pageCount - 1) { page++; applyTransform(); emit(); }
-    else if (sec < sections.length - 1) { sec++; buildPaged(); fillSection(); page = 0; measure(false); emit(); }
+    if (page < pageCount - 1) { page++; applyTransform(true); emit(); }
+    else if (sec < sections.length - 1) { sec++; buildPaged(); fillSection(); page = 0; measure(false); slideEnter(1); emit(); }
   }
 
   function pagedPrev() {
-    if (page > 0) { page--; applyTransform(); emit(); }
-    else if (sec > 0) { sec--; buildPaged(); fillSection(); page = 0; measure(false); page = pageCount - 1; applyTransform(); emit(); }
+    if (page > 0) { page--; applyTransform(true); emit(); }
+    else if (sec > 0) { sec--; buildPaged(); fillSection(); page = 0; measure(false); page = pageCount - 1; slideEnter(-1); emit(); }
   }
 
   function pagedPercent() {
@@ -196,11 +209,19 @@ export async function createText(ctx) {
     if (!scrollBox) return;
     const ratio = scrollPercent();
     const si = currentSecIndex();
+    let secProgress = 0;
+    const el = secEls[si];
+    if (el) {
+      const h = Math.max(1, el.offsetHeight);
+      secProgress = clamp((scrollBox.scrollTop + scrollBox.clientHeight - el.offsetTop) / h, 0, 1);
+    }
     cb.onProgress({
       percent: ratio,
       label: sections[si] ? sections[si].title : '',
       pageText: `${Math.round(ratio * 100)}%`,
       locator: { sec: si, ratio },
+      secIndex: si,
+      secProgress,
     });
   }
 
@@ -224,6 +245,8 @@ export async function createText(ctx) {
         label: sections[sec].title,
         pageText: `第 ${page + 1} / ${pageCount} 页`,
         locator: { sec, page, ratio: pageCount > 1 ? page / (pageCount - 1) : 0 },
+        secIndex: sec,
+        secProgress: pageCount > 0 ? clamp((page + 1) / pageCount, 0, 1) : 0,
       };
       cb.onProgress({ ...lastProgress });
     } else {

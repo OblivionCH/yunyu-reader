@@ -477,14 +477,22 @@ function showToc() {
       h('div', { class: 'sheet-empty-s', text: current.kind === 'pdf' ? '文档本身没有书签大纲；可以拖动底部进度条按页码跳转。' : '可以拖动底部进度条按位置跳转。' }),
     ));
   } else {
-    const curLabel = current.progress ? current.progress.label : '';
+    const p = current.progress;
+    const curLabel = p ? p.label : '';
+    const curIdx = p && typeof p.secIndex === 'number' ? p.secIndex : -1;
+    const curProg = p && typeof p.secProgress === 'number' ? clamp(p.secProgress, 0, 1) : null;
     toc.forEach((it, i) => {
-      const active = it.label === curLabel;
+      const active = curIdx >= 0 ? i === curIdx : it.label === curLabel;
+      const showProg = active && curProg != null;
       body.appendChild(h('button', {
-        class: `toc-item ${active ? 'active' : ''}`, type: 'button',
+        class: `toc-item${active ? ' active' : ''}${showProg ? ' has-prog' : ''}`, type: 'button',
         style: { paddingLeft: `${16 + Math.min(it.depth || 0, 4) * 16}px` },
         onclick: () => { closeTopSheet(); if (current && current.ctrl) current.ctrl.goTo(it.target); },
-      }, h('span', { class: 'toc-label', text: it.label }), active ? h('span', { class: 'toc-dot' }) : null));
+      },
+        h('span', { class: 'toc-row' },
+          h('span', { class: 'toc-label', text: it.label }),
+          active ? h('span', { class: 'toc-dot' }) : null),
+        showProg ? h('span', { class: 'toc-prog', 'aria-hidden': 'true' }, h('i', { style: { width: `${Math.round(curProg * 100)}%` } })) : null));
     });
   }
   openReaderSheet({ title: '目录', subtitle: toc && toc.length ? `共 ${toc.length} 项` : '', body, className: 'toc-sheet' });

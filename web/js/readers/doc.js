@@ -64,12 +64,22 @@ export async function createDoc(ctx) {
     const ratio = ratioNow();
     let label = '';
     const y = box.scrollTop + 28;
-    for (const h of headTops) { if (h.top <= y) label = h.label; else break; }
+    let idx = -1;
+    for (let i = 0; i < headTops.length; i++) { if (headTops[i].top <= y) idx = i; else break; }
+    let secProgress = 0;
+    if (idx >= 0) {
+      label = headTops[idx].label;
+      const top = headTops[idx].top;
+      const nextTop = idx + 1 < headTops.length ? headTops[idx + 1].top : box.scrollHeight;
+      secProgress = clamp((box.scrollTop + box.clientHeight - top) / Math.max(1, nextTop - top), 0, 1);
+    }
     cb.onProgress({
       percent: ratio,
       label: label || item.title || '',
       pageText: `${Math.round(ratio * 100)}%`,
       locator: { ratio },
+      secIndex: idx,
+      secProgress,
     });
   }
 
