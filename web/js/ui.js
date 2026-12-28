@@ -41,10 +41,15 @@ export function closeTopSheet() {
   if (top) top.close();
 }
 
-function pushSheet(entry) { stack.push(entry); }
+function pushSheet(entry) { stack.push(entry); syncToastPos(); }
 function popSheet(entry) {
   const i = stack.indexOf(entry);
   if (i >= 0) stack.splice(i, 1);
+  syncToastPos();
+}
+/** 弹层增减时同步已有 toast 的位置（顶部 / 底部），避免 toast 生成后才开弹层遮挡按钮 */
+function syncToastPos() {
+  if (toastBox) toastBox.classList.toggle('top', stack.length > 0);
 }
 
 /**

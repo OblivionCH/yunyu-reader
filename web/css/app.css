@@ -114,7 +114,7 @@ a{color:var(--brand)}
 .src-dot{position:absolute;left:12px;top:7px;z-index:2;font-size:9px;font-weight:750;letter-spacing:.3px;line-height:1;padding:3px 5px;border-radius:5px;background:rgba(8,18,28,.42);color:#fff;-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
 .src-dot.local{background:rgba(168,110,45,.88)}
 .book-more{position:absolute;right:3px;top:3px;z-index:3;width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;background:rgba(8,18,28,.30);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
-NaN
+.book-more::after{content:"";position:absolute;inset:-7px;border-radius:50%}
 .book-prog{position:absolute;left:0;right:0;bottom:0;height:3.5px;background:rgba(0,0,0,.28);z-index:2}
 .book-prog i{display:block;height:100%;background:#ffe0a3}
 .book-check{position:absolute;right:4px;top:4px;z-index:3;width:23px;height:23px;border-radius:50%;border:2px solid rgba(255,255,255,.92);background:rgba(8,18,28,.28);display:flex;align-items:center;justify-content:center;color:transparent;transition:background .15s,color .15s}
@@ -484,6 +484,11 @@ html[data-layout="desktop"] .ui-toast{font-size:13px;padding:10px 16px}
 /* 提示条：弹层打开时移到顶部，不再遮挡对话框主按钮 */
 .ui-toasts.top{top:calc(14px + env(safe-area-inset-top));bottom:auto}
 html[data-layout="desktop"] .ui-toasts.top{top:20px;bottom:auto}
+/* 阅读器打开时：提示浮在底部工具栏上方；弹层打开时仍回顶部 */
+body.reading .ui-toasts{bottom:calc(146px + env(safe-area-inset-bottom))}
+body.reading .ui-toasts.top{bottom:auto}
+html[data-layout="desktop"] body.reading .ui-toasts{bottom:158px}
+html[data-layout="desktop"] body.reading .ui-toasts.top{top:20px;bottom:auto}
 
 /* 设置页：分组卡片、内置书库摘要、高级设置、折叠技术信息 */
 .lib-summary{display:flex;align-items:center;gap:10px;background:#f2f8fb;border:1px solid #d9e8f2;border-radius:14px;padding:11px 12px;margin:2px 0 10px}

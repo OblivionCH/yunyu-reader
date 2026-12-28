@@ -44,11 +44,11 @@ export function setGH(patch) { const next = normalizeGH({ ...getGH(), ...patch }
 
 // ---------- 阅读主题 ----------
 export const THEMES = [
-  { id: 'paper', name: '纸白', bg: '#fbf7ee', ink: '#2f2a22', sub: '#8b8070', panel: '#fffdf7', line: 'rgba(70,58,36,.13)', accent: '#9a5b25', dark: false },
-  { id: 'sepia', name: '羊皮', bg: '#f3e7cf', ink: '#4a3a24', sub: '#8d7a5c', panel: '#f8efdc', line: 'rgba(74,58,36,.16)', accent: '#8a5a24', dark: false },
-  { id: 'green', name: '护眼绿', bg: '#d7ead9', ink: '#22382a', sub: '#5f7a68', panel: '#e2f0e3', line: 'rgba(34,56,42,.14)', accent: '#2c6e49', dark: false },
-  { id: 'night', name: '夜间', bg: '#1c1f24', ink: '#b9c0c9', sub: '#7d8794', panel: '#262a31', line: 'rgba(255,255,255,.1)', accent: '#7fb2d9', dark: true },
-  { id: 'black', name: '纯黑', bg: '#000000', ink: '#9a9a9a', sub: '#6a6a6a', panel: '#101010', line: 'rgba(255,255,255,.12)', accent: '#8a8a8a', dark: true },
+  { id: 'paper', name: '纸白', bg: '#fbf7ee', ink: '#2f2a22', sub: '#766b5c', panel: '#fffdf7', line: 'rgba(70,58,36,.13)', accent: '#9a5b25', dark: false },
+  { id: 'sepia', name: '羊皮', bg: '#f3e7cf', ink: '#4a3a24', sub: '#77634a', panel: '#f8efdc', line: 'rgba(74,58,36,.16)', accent: '#8a5a24', dark: false },
+  { id: 'green', name: '护眼绿', bg: '#d7ead9', ink: '#22382a', sub: '#48614f', panel: '#e2f0e3', line: 'rgba(34,56,42,.14)', accent: '#2c6e49', dark: false },
+  { id: 'night', name: '夜间', bg: '#1c1f24', ink: '#b9c0c9', sub: '#93a0af', panel: '#262a31', line: 'rgba(255,255,255,.1)', accent: '#7fb2d9', dark: true },
+  { id: 'black', name: '纯黑', bg: '#000000', ink: '#9a9a9a', sub: '#8a8a8a', panel: '#101010', line: 'rgba(255,255,255,.12)', accent: '#8a8a8a', dark: true },
 ];
 
 export function themeOf(id) { return THEMES.find((t) => t.id === id) || THEMES[0]; }
