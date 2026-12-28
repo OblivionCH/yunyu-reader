@@ -406,6 +406,14 @@ async function main() {
         card.querySelector('.book-more').click(); return true;`);
       await waitFor(`document.querySelector('.ui-action-sheet')`, 4000, 'action sheet');
     };
+    // 按 book key 精确定位（本机与 GitHub 可能同名，例如都叫「说明文档」）
+    const openMenuByKey = async (key) => {
+      await ev(`
+        const card = Array.from(document.querySelectorAll('.book')).find(b => b.dataset.key === ${JSON.stringify(key)});
+        if (!card) throw new Error('找不到书：' + ${JSON.stringify(key)} + '，现有：' + Array.from(document.querySelectorAll('.book')).map(b => b.dataset.key).join('、'));
+        card.querySelector('.book-more').click(); return true;`);
+      await waitFor(`document.querySelector('.ui-action-sheet')`, 4000, 'action sheet');
+    };
     await openMenu(renameTarget);
     await clickText('.ui-action-sheet .ui-action', '重命名');
     await waitFor(`document.querySelector('.ui-dialog-sheet .ui-input')`, 4000, 'rename prompt');
@@ -475,6 +483,16 @@ async function main() {
       const ghState = await ev(`return { status: window.YY.state.ghStatus, err: window.YY.state.ghError, items: window.YY.state.gh.map(b => b.path) }`);
       check(ghState.status === 'ok', `GitHub 书架读取成功（${ghState.status}${ghState.err ? ' · ' + ghState.err : ''}）`);
       check(ghState.items.includes('示例/欢迎使用云屿读书.txt'), `读到仓库中的书：${ghState.items.join('、') || '（空）'}`);
+      // 清理上次中断可能残留在仓库里的测试文件（本测试会自行再上传/重命名/删除）
+      const leftovers = await ev(`
+        const cfg = JSON.parse(localStorage.getItem('yy_reader_gh'));
+        const g = await import('./js/github.js');
+        const { items } = await g.listShelf(cfg);
+        const bad = items.filter(b => b.path.includes('说明文档'));
+        for (const b of bad) await g.deleteBook(cfg, b.path);
+        return bad.map(b => b.path);`);
+      if (leftovers.length) { console.log('  （已清理残留测试文件：' + leftovers.join('、') + '）'); await ev(`await window.YY.refreshGH({ silent: true }); return true;`); }
+      await waitFor(`window.YY.state.ghStatus !== 'loading' && !window.YY.state.gh.some(b => b.path.includes('说明文档'))`, 15000, 'github shelf clean');
       await shot('19-shelf-with-github');
       // 打开 GitHub 上的欢迎书
       if (ghState.items.includes('示例/欢迎使用云屿读书.txt')) {
@@ -491,8 +509,8 @@ async function main() {
       await ev(`document.querySelector('.fd-sheet .btn.primary').click(); return true`);
       await waitFor(`window.YY.state.gh.some(b => b.path === '示例/说明文档.md')`, 30000, 'uploaded to github');
       check(true, '上传《说明文档.md》到 GitHub 目录「示例」（产生真实提交）');
-      // 重命名
-      await openMenu('说明文档');
+      // 重命名（按 data-key 定位 GitHub 那本，避免与同名本机书混淆）
+      await openMenuByKey('gh:示例/说明文档.md');
       await clickText('.ui-action-sheet .ui-action', '重命名');
       await waitFor(`document.querySelector('.ui-dialog-sheet .ui-input')`, 4000);
       await ev(`
@@ -503,7 +521,7 @@ async function main() {
       await waitFor(`window.YY.state.gh.some(b => b.path === '示例/说明文档 已改名.md')`, 30000, 'renamed on github');
       check(true, 'GitHub 重命名成功（示例/说明文档 已改名.md）');
       // 移动到新目录
-      await openMenu('说明文档 已改名');
+      await openMenuByKey('gh:示例/说明文档 已改名.md');
       await clickText('.ui-action-sheet .ui-action', '移动到');
       await waitFor(`document.querySelector('.fd-sheet')`, 4000);
       await ev(`
@@ -514,7 +532,7 @@ async function main() {
       await waitFor(`window.YY.state.gh.some(b => b.path === '归档/上传测试/说明文档 已改名.md')`, 30000, 'moved on github');
       check(true, 'GitHub 移动到新目录「归档/上传测试」成功（自动建目录）');
       // 删除
-      await openMenu('说明文档 已改名');
+      await openMenuByKey('gh:归档/上传测试/说明文档 已改名.md');
       await clickText('.ui-action-sheet .ui-action', '删除');
       await waitFor(`document.querySelector('.ui-dialog-sheet .btn.danger')`, 4000);
       await ev(`document.querySelector('.ui-dialog-sheet .btn.danger').click(); return true`);
