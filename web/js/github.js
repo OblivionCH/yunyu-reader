@@ -215,7 +215,7 @@ export async function uploadBook(cfg, relPath, bytes, { message } = {}) {
   const blobRes = await api(cfg, `${repoPath(cfg)}/git/blobs`, { method: 'POST', body: { content: bytesToBase64(bytes), encoding: 'base64' }, what: '上传文件内容' });
   const blob = await blobRes.json();
   const commit = await commitEntries(cfg, message || `上传 ${basename(full)}`, () => [{ path: full, mode: '100644', type: 'blob', sha: blob.sha }]);
-  return { commit: commit.sha, treeSha: treeOf(commit), path: full };
+  return { commit: commit.sha, treeSha: treeOf(commit), path: full, sha: blob.sha };
 }
 
 /** 移动 / 重命名：同一个 blob 换路径，原子提交，不重传内容 */

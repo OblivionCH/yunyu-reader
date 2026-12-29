@@ -14,6 +14,7 @@ const K = {
   user: 'yy_reader_user',
   registry: 'yy_reader_registry',
   msgs: 'yy_reader_msgs',
+  hidden: 'yy_reader_hidden',
 };
 
 export const DEFAULT_GH = { owner: 'OblivionCH', repo: 'yunyu-reader', branch: 'main', dir: 'books', token: '' };
@@ -84,7 +85,7 @@ export function isDesktopLayout() {
   return typeof document !== 'undefined' && document.documentElement.dataset.layout === 'desktop';
 }
 
-export const DEFAULT_PREFS = { theme: 'paper', fontSize: 18, lineHeight: 1.8, font: 'system', flow: 'paginated', pdfZoom: 1, layout: 'auto', columns: 1, autoCache: true };
+export const DEFAULT_PREFS = { theme: 'paper', fontSize: 18, lineHeight: 1.8, font: 'system', flow: 'paginated', pdfZoom: 1, layout: 'auto', columns: 1, autoCache: true, autoSyncLocal: false };
 
 export function getPrefs() {
   const p = { ...DEFAULT_PREFS, ...(lsGet(K.prefs, {}) || {}) };
@@ -97,6 +98,7 @@ export function getPrefs() {
   if (!LAYOUTS.some((l) => l.id === p.layout)) p.layout = 'auto';
   p.columns = Number(p.columns) === 2 ? 2 : 1;
   p.autoCache = p.autoCache !== false;
+  p.autoSyncLocal = p.autoSyncLocal === true;
   return p;
 }
 
@@ -389,6 +391,15 @@ export function getRegistryCache() {
 }
 export function setRegistryCache(reg) {
   if (reg && typeof reg === 'object' && reg.users) lsSet(K.registry, reg);
+}
+
+// ---------- 本机隐藏（只在这台设备的书架不显示；不删 GitHub、不删缓存） ----------
+export function getHiddenKeys() {
+  const raw = lsGet(K.hidden, []);
+  return Array.isArray(raw) ? Array.from(new Set(raw.filter((k) => typeof k === 'string' && k))) : [];
+}
+export function setHiddenKeys(keys) {
+  lsSet(K.hidden, Array.from(new Set((keys || []).filter((k) => typeof k === 'string' && k))));
 }
 
 // ---------- 分享消息缓存（.reader/_msg/*.json 的内容 + 本机已读） ----------

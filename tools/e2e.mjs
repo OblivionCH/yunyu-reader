@@ -494,6 +494,7 @@ async function main() {
     await shot('18-settings');
 
     const welcomeKey = 'gh:示例/欢迎使用云屿读书.txt';
+    let regOrig = null; // 测试前的用户注册表（12 段记录，14.5 段结束清理再恢复一次）
     if (GH_TOKEN) {
       console.log('\n[12] GitHub 书库读写（真实提交测试仓库）');
       await ev(`
@@ -568,7 +569,7 @@ async function main() {
       check(!cleaned.a && !cleaned.b, '清理测试用同步文件（远端 .reader/ 恢复干净）');
 
       // ---- v0.3：设置用户名（写入注册表 .reader/_users.json，查重不区分大小写）----
-      const regOrig = await ev(`
+      regOrig = await ev(`
         const cfg = JSON.parse(localStorage.getItem('yy_reader_gh'));
         const g = await import('./js/github.js');
         const f = await g.readTextFileAt(cfg, '.reader/_users.json', cfg.branch);
@@ -886,6 +887,111 @@ async function main() {
         window.YY.renderAll();
         return true;`);
 
+      console.log('\n[12c] 本机书同步到我的上传区 / 隐藏与恢复 / 批量同步 / 自动同步');
+      await ev(`window.YY.state.source = 'all'; window.YY.state.folder = 'all'; window.YY.query = ''; window.YY.renderAll(); return true`);
+      const importLocalRoot = async (names) => {
+        const files = names.map((n) => {
+          const p = path.join(tmpDir, n);
+          fs.writeFileSync(p, `云屿读书 E2E 同步测试：${n}\n第二行内容。\n`, 'utf8');
+          return p;
+        });
+        await setFiles('#file-local', files);
+        await waitFor(`document.querySelector('.fd-sheet')`, 5000, 'local import folder dialog');
+        await ev(`document.querySelector('.fd-sheet .btn.primary').click(); return true`);
+        for (const n of names) await waitFor(`window.YY.state.local.some(b => b.name === ${JSON.stringify(n)})`, 8000, 'local imported ' + n);
+        await sleep(300); // 等导入目录弹层关闭动画结束，后续截图与点击不被遮罩挡住
+      };
+
+      // (1) 单本卡片菜单「同步到我的上传区」：迁移进度 / 写入离线缓存 / 删除本机记录
+      await importLocalRoot(['同步测试.txt']);
+      const syncKey = await ev(`return (window.YY.state.local.find(b => b.name === '同步测试.txt') || {}).key`);
+      check(!!syncKey && syncKey.startsWith('local:'), '导入本机书「同步测试.txt」进入本机书架');
+      await ev(`
+        const st = await import('./js/store.js');
+        st.setProgress(${JSON.stringify(syncKey)}, { percent: 0.42, label: '第 4 页', pageText: '4/10' });
+        window.YY.renderAll(); return true;`);
+      await openMenuByKey(syncKey);
+      await clickAction('同步到我的上传区');
+      await waitFor(`document.querySelector('.up-sheet .up-row.on')`, 6000, 'sync confirm dialog');
+      check(await ev(`return document.querySelector('.up-sheet .up-row-dest').textContent.includes('_users/e2e-alice/同步测试.txt')`), '同步确认窗显示目标路径 books/_users/e2e-alice/同步测试.txt');
+      check(await ev(`return /确认同步 1 本/.test(document.getElementById('up-confirm').textContent)`), '同步确认窗按钮为「确认同步 1 本」');
+      await sleep(300); // 等读取遮罩淡出后再截图
+      await shot('30-sync-confirm');
+      await ev(`document.getElementById('up-confirm').click(); return true`);
+      const syncRel = '_users/e2e-alice/同步测试.txt';
+      await waitFor(`window.YY.state.gh.some(b => b.path === ${JSON.stringify(syncRel)} && b.personal) && !window.YY.state.local.some(b => b.name === '同步测试.txt')`, 30000, 'local book synced');
+      check(true, '同步成功：上传到个人上传区，本机记录自动移除（书架只剩一条）');
+      await waitFor(`window.YY.cache.keys().includes(${JSON.stringify('gh:' + syncRel)})`, 5000, 'synced book cached');
+      check(await ev(`
+        const st = await import('./js/store.js');
+        const p = st.getProgress(${JSON.stringify('gh:' + syncRel)});
+        return !!p && p.percent === 0.42 && p.label === '第 4 页';`), '同步后阅读进度从 local: 键迁移到 gh: 键，离线缓存保留');
+      check(await ev(`return !window.YY.state.gh.some(b => b.path.includes('同步测试') && !b.personal)`), '同步只进入个人上传区，不混入公用书库');
+
+      // (2) GitHub 书「从本机书架隐藏」→ 设置里恢复（不删云端与缓存）
+      const visBeforeHide = await ev(`return window.YY.filteredBooks().length`);
+      await openMenuByKey(welcomeKey);
+      await clickAction('从本机书架隐藏');
+      await waitFor(`!window.YY.filteredBooks().some(b => b.key === ${JSON.stringify(welcomeKey)}) && !document.querySelector('.book[data-key="${welcomeKey}"]')`, 5000, 'welcome hidden from shelf');
+      check(await ev(`return window.YY.state.gh.some(b => b.key === ${JSON.stringify(welcomeKey)}) && JSON.parse(localStorage.getItem('yy_reader_hidden') || '[]').includes(${JSON.stringify(welcomeKey)})`), '隐藏只写本机列表：GitHub 书仍在 state.gh，localStorage 记录隐藏键');
+      check(await ev(`return window.YY.filteredBooks().length === ${visBeforeHide - 1} && document.getElementById('shelf-stat').textContent.includes('共 ${visBeforeHide - 1} 本')`), '隐藏后书架计数与卡片同步更新');
+      await sleep(300); // 等「更多」动作面板关闭动画结束
+      await ev(`Array.from(document.querySelectorAll('.tab'))[1].click(); return true`);
+      await waitFor(`document.querySelector('#view-settings.active')`, 3000, 'settings for hidden');
+      await waitFor(`document.querySelector('#set-hidden-box .hidden-row')`, 4000, 'hidden list rendered');
+      check(await ev(`return document.querySelector('#set-hidden-box .hidden-row .hidden-name').textContent === '欢迎使用云屿读书'`), '设置页「记录与数据」列出本机隐藏的书');
+      await shot('31-settings-hidden');
+      await ev(`document.querySelector('#set-hidden-box .hidden-row .hidden-act').click(); return true`);
+      await waitFor(`!window.YY.state.hidden.has(${JSON.stringify(welcomeKey)})`, 4000, 'welcome restored');
+      check(!(await ev(`return JSON.parse(localStorage.getItem('yy_reader_hidden') || '[]').includes(${JSON.stringify(welcomeKey)})`)), '点「恢复」后隐藏记录被移除');
+      await ev(`Array.from(document.querySelectorAll('.tab'))[0].click(); return true`);
+      await waitFor(`document.querySelector('#view-shelf.active') && document.querySelector('.book[data-key="${welcomeKey}"]')`, 4000, 'welcome back on shelf');
+      check(true, '恢复后书重新出现在书架（云端内容与缓存未受影响）');
+
+      // (3) 管理批量选择本机书 → 批量同步
+      await importLocalRoot(['批量甲.txt', '批量乙.txt']);
+      const batchKeys = await ev(`return window.YY.state.local.filter(b => b.name === '批量甲.txt' || b.name === '批量乙.txt').map(b => b.key)`);
+      check(batchKeys.length === 2, '批量导入 2 本本机书');
+      await ev(`Array.from(document.querySelectorAll('.link-btn')).find(b => b.textContent === '管理').click(); return true`);
+      await waitFor(`!document.getElementById('manage-bar').hidden`, 3000, 'manage bar for sync');
+      await ev(`
+        for (const k of ${JSON.stringify(batchKeys)}) {
+          const c = document.querySelector('.book[data-key="' + k + '"]'); if (c) c.click();
+        }
+        return true;`);
+      check(await ev(`return !document.getElementById('m-sync').disabled && document.getElementById('m-sync').title.includes('2 本机书')`), '管理多选 2 本本机书后「同步」按钮可用');
+      await shot('32-manage-sync');
+      await ev(`document.getElementById('m-sync').click(); return true`);
+      await waitFor(`document.querySelectorAll('.up-sheet .up-row').length === 2`, 6000, 'batch sync dialog');
+      check(await ev(`return /确认同步 2 本/.test(document.getElementById('up-confirm').textContent)`), '批量同步确认窗列出 2 本');
+      await ev(`document.getElementById('up-confirm').click(); return true`);
+      await waitFor(`window.YY.state.gh.some(b => b.path === '_users/e2e-alice/批量甲.txt') && window.YY.state.gh.some(b => b.path === '_users/e2e-alice/批量乙.txt') && !window.YY.state.local.some(b => b.name === '批量甲.txt' || b.name === '批量乙.txt')`, 45000, 'batch synced');
+      check(true, '批量同步 2 本成功，本机记录一并合并移除');
+      await ev(`document.getElementById('m-done').click(); return true`);
+      await waitFor(`document.getElementById('manage-bar').hidden`, 3000, 'exit manage after sync');
+
+      // (4) 设置开启「导入后自动同步」→ 导入即自动上传并合并
+      await ev(`Array.from(document.querySelectorAll('.tab'))[1].click(); return true`);
+      await waitFor(`document.querySelector('#view-settings.active')`, 3000, 'settings for autosync');
+      await ev(`document.querySelector('#set-autosync .chip[data-v="on"]').click(); return true`);
+      check(await ev(`
+        const st = await import('./js/store.js');
+        return st.getPrefs().autoSyncLocal === true && document.querySelector('#set-autosync .chip[data-v="on"]').classList.contains('active');`), '设置页可开启「导入后自动同步」（默认关闭）');
+      await ev(`Array.from(document.querySelectorAll('.tab'))[0].click(); return true`);
+      await waitFor(`document.querySelector('#view-shelf.active')`, 3000, 'shelf for autosync');
+      await importLocalRoot(['自动同步.txt']);
+      await waitFor(`window.YY.state.gh.some(b => b.path === '_users/e2e-alice/自动同步.txt' && b.personal) && !window.YY.state.local.some(b => b.name === '自动同步.txt')`, 30000, 'auto synced');
+      check(true, '开启自动同步后：导入本机书自动上传并合并（无冲突弹窗）');
+      await ev(`Array.from(document.querySelectorAll('.tab'))[1].click(); return true`);
+      await waitFor(`document.querySelector('#view-settings.active')`, 3000, 'settings for autosync off');
+      await ev(`document.querySelector('#set-autosync .chip[data-v="off"]').click(); return true`);
+      check(await ev(`
+        const st = await import('./js/store.js');
+        return st.getPrefs().autoSyncLocal === false;`), '关闭「导入后自动同步」恢复默认关');
+      await ev(`Array.from(document.querySelectorAll('.tab'))[0].click(); return true`);
+      await waitFor(`document.querySelector('#view-shelf.active')`, 3000, 'shelf after autosync');
+      await ev(`window.YY.state.source = 'all'; window.YY.state.folder = 'all'; window.YY.state.query = ''; window.YY.renderAll(); return true`);
+
       // (9) 清理：删除测试书、测试消息，恢复注册表与同步状态（分步提交，避免单次评估超时）
       await ev(`
         const st = await import('./js/store.js');
@@ -1099,8 +1205,28 @@ async function main() {
           const { items } = await g.listShelf(cfg, { user: u });
           for (const b of items) if (b.path.startsWith('_users/e2e-') || b.path.startsWith('发布测试/')) await g.deleteBook(cfg, b.path).catch(() => {});
         }
-        for (const p of ['.reader/e2e-alice/state.json', '.reader/e2e-alice2/state.json', '.reader/e2e-bob/state.json']) await g.deleteRepoFile(cfg, p).catch(() => {});
+        for (const p of ['.reader/e2e-alice/state.json', '.reader/e2e-alice2/state.json', '.reader/e2e-bob/state.json']) {
+          await g.deleteRepoFile(cfg, p).catch(() => {});
+        }
+        // 后段重新加载时 boot 的 ensureUserRegistered 可能又把本机测试用户名补注册进注册表，这里再恢复一次
+        const orig = ${JSON.stringify(regOrig)};
+        const cur = await g.readTextFileAt(cfg, '.reader/_users.json', cfg.branch);
+        if (orig != null) {
+          if (!cur || cur.text !== orig) await g.createTextFile(cfg, '.reader/_users.json', orig, { message: '恢复测试前的用户注册表' });
+        } else if (cur) {
+          await g.deleteRepoFile(cfg, '.reader/_users.json');
+        }
         return true;`);
+      const cleanEnd = await ev(`
+        const cfg = JSON.parse(localStorage.getItem('yy_reader_gh'));
+        const g = await import('./js/github.js');
+        const reg = await g.readTextFileAt(cfg, '.reader/_users.json', cfg.branch);
+        const { items } = await g.listShelf(cfg, { user: 'e2e-alice' });
+        return {
+          reg: reg ? reg.text : null,
+          bad: items.filter(b => b.path.startsWith('_users/e2e-') || b.path.startsWith('发布测试/')).map(b => b.path),
+        };`);
+      check(cleanEnd.reg === regOrig && cleanEnd.bad.length === 0, `结束时再次清理测试注册表与测试书（残留：${cleanEnd.bad.join('、') || '无'}）`);
     }
 
     console.log('\n[15] 控制台检查');

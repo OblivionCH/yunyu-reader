@@ -12,6 +12,7 @@ import {
   getShelfCache, setShelfCache, getSyncCfg, setSyncCfg, getSyncStatus,
   getUser, setUser, getRegistryCache, setRegistryCache, getMsgCache, setMsgCache,
   setBuiltinToken, hasBuiltinToken, getBuiltinToken, hasCustomToken,
+  getHiddenKeys, setHiddenKeys,
 } from './store.js';
 import * as GH from './github.js';
 import {
@@ -24,7 +25,7 @@ import { loadMessages, sendShare, visibleMessages, unreadCount, markRead, resolv
 import { actionSheet, confirmDialog, promptDialog, infoDialog, chooseFolderDialog, loadingOverlay, toast, openSheet, hasOpenSheet, closeTopSheet } from './ui.js';
 import { openBook, closeReader, isReaderOpen } from './reader.js';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 const REPO_URL = 'https://github.com/OblivionCH/yunyu-reader';
 const IS_NATIVE = isNativeShell(); // Capacitor 原生壳（APK）为 true；H5 / 预览 / E2E 为 false
 
@@ -50,6 +51,7 @@ const state = {
   msgs: {},
   readMsgs: new Set(),
   userSkipped: false,
+  hidden: new Set(), // 只在这台设备隐藏的书（key 列表，持久化在 yy_reader_hidden）
 };
 
 let els = {};
@@ -131,6 +133,7 @@ function toBookFromLocal(m) {
 }
 function allBooks() { return [...state.gh, ...state.local]; }
 function findBook(key) { return allBooks().find((b) => b.key === key) || null; }
+function visibleBooks() { return allBooks().filter((b) => !state.hidden.has(b.key)); }
 
 /** 来源筛选：github = 公用书库；mine = 我的上传区；local = 本机；all = 全部 */
 function matchSource(b, src) {
@@ -142,7 +145,7 @@ function matchSource(b, src) {
 
 function filteredBooks() {
   const q = state.query.trim().toLowerCase();
-  const list = allBooks().filter((b) => {
+  const list = visibleBooks().filter((b) => {
     if (!matchSource(b, state.source)) return false;
     if (state.folder !== 'all' && (b.folder || '') !== state.folder) return false;
     if (q && !`${b.title} ${b.name} ${b.folder || ''}`.toLowerCase().includes(q)) return false;
@@ -153,7 +156,7 @@ function filteredBooks() {
 
 function foldersForChips() {
   const set = new Set();
-  for (const b of allBooks()) {
+  for (const b of visibleBooks()) {
     if (!matchSource(b, state.source)) continue;
     if (b.folder) set.add(b.folder);
   }
@@ -164,7 +167,7 @@ function foldersForChips() {
 function cacheEls() {
   const ids = ['app', 'view-shelf', 'view-settings', 'btn-refresh', 'btn-msgs', 'brand-icon', 'brand-sub', 'gh-banner', 'continue-card',
     'source-chips', 'folder-chips', 'search-input', 'search-clear', 'search-ic', 'shelf-stat', 'book-grid', 'shelf-empty',
-    'fab-add', 'manage-bar', 'm-select-all', 'm-publish', 'm-move', 'm-delete', 'm-done', 'tabbar', 'settings-page',
+    'fab-add', 'manage-bar', 'm-select-all', 'm-publish', 'm-sync', 'm-move', 'm-delete', 'm-done', 'tabbar', 'settings-page',
     'file-local', 'file-folder', 'file-upload', 'manage-count',
     'side-nav', 'side-brand-icon', 'side-bsub', 'side-tab-shelf', 'side-tab-settings', 'side-msgs', 'side-history', 'side-sources', 'side-folders', 'side-refresh', 'side-layout'];
   for (const id of ids) els[id.replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = document.getElementById(id);
@@ -243,6 +246,10 @@ function wireEvents() {
     const books = allBooks().filter((b) => state.selected.has(b.key));
     if (books.length) moveBooks(books);
   });
+  if (els.mSync) els.mSync.addEventListener('click', () => {
+    const books = allBooks().filter((b) => state.selected.has(b.key) && b.source === 'local');
+    if (books.length) syncLocalBooks(books);
+  });
   els.mDelete.addEventListener('click', () => {
     const books = allBooks().filter((b) => state.selected.has(b.key));
     if (books.length) deleteBooks(books);
@@ -319,9 +326,10 @@ async function boot() {
   buildSettings();
   renderTabs();
 
-  // 用户与注册表缓存
+  // 用户、注册表与本机隐藏列表缓存
   state.user = getUser();
   state.registry = getRegistryCache();
+  state.hidden = new Set(getHiddenKeys());
   try { state.readMsgs = new Set(getMsgCache().read); } catch { state.readMsgs = new Set(); }
   try { state.userSkipped = sessionStorage.getItem('yy_onboard_skipped') === '1'; } catch { state.userSkipped = false; }
 
@@ -545,6 +553,7 @@ function openUserDialog({ firstRun = false } = {}) {
               const np = newPrefix + b.path.slice(oldPrefix.length);
               migrateKey(b.key, 'gh:' + np, {});
               await cacheMove(b.key, 'gh:' + np).catch(() => {});
+              if (state.hidden.delete(b.key)) { state.hidden.add('gh:' + np); setHiddenKeys(Array.from(state.hidden)); }
             }
           }
           const prevSpace = getSyncCfg().space;
@@ -885,10 +894,10 @@ function renderAll() {
 
 function brandSubText() {
   if (state.tab === 'settings') return '书库连接 · 账号同步 · 阅读与存储';
-  const total = allBooks().length;
+  const total = visibleBooks().length;
   if (!total) return '我的随身书架';
-  const gh = state.gh.filter((b) => !b.personal).length;
-  const mine = state.gh.filter((b) => b.personal).length;
+  const gh = state.gh.filter((b) => !b.personal && !state.hidden.has(b.key)).length;
+  const mine = state.gh.filter((b) => b.personal && !state.hidden.has(b.key)).length;
   return [`${total} 本书`, gh ? `书库 ${gh}` : '', mine ? `我的上传 ${mine}` : ''].filter(Boolean).join(' · ');
 }
 
@@ -910,11 +919,11 @@ function renderSide() {
   els.sideTabShelf.classList.toggle('active', state.tab === 'shelf');
   els.sideTabSettings.classList.toggle('active', state.tab === 'settings');
   const n = els.sideTabShelf.querySelector('.side-n');
-  if (n) n.textContent = String(allBooks().length);
+  if (n) n.textContent = String(visibleBooks().length);
 
   // 来源
   els.sideSources.innerHTML = '';
-  const srcDefs = [['all', '全部', allBooks().length], ['github', 'GitHub 书库', state.gh.filter((b) => !b.personal).length], ['mine', '我的上传', state.gh.filter((b) => b.personal).length], ['local', '本机书架', state.local.length]];
+  const srcDefs = [['all', '全部', visibleBooks().length], ['github', 'GitHub 书库', state.gh.filter((b) => !b.personal && !state.hidden.has(b.key)).length], ['mine', '我的上传', state.gh.filter((b) => b.personal && !state.hidden.has(b.key)).length], ['local', '本机书架', state.local.filter((b) => !state.hidden.has(b.key)).length]];
   srcDefs.forEach(([id, label, count]) => {
     els.sideSources.appendChild(h('button', {
       class: `side-item side-filter ${state.source === id ? 'active' : ''}`, type: 'button', dataset: { source: id },
@@ -926,8 +935,8 @@ function renderSide() {
   els.sideFolders.innerHTML = '';
   const folders = foldersForChips();
   if (state.folder !== 'all' && !folders.includes(state.folder)) state.folder = 'all';
-  const countOf = (f) => allBooks().filter((b) => matchSource(b, state.source) && (b.folder || '') === f).length;
-  const totalShown = allBooks().filter((b) => matchSource(b, state.source)).length;
+  const countOf = (f) => visibleBooks().filter((b) => matchSource(b, state.source) && (b.folder || '') === f).length;
+  const totalShown = visibleBooks().filter((b) => matchSource(b, state.source)).length;
   els.sideFolders.appendChild(h('button', {
     class: `side-item side-filter ${state.folder === 'all' ? 'active' : ''}`, type: 'button',
     onclick: () => setFolder('all'),
@@ -1010,7 +1019,7 @@ function renderBanner() {
 function latestReading() {
   for (const r of recentProgress(40)) {
     const b = findBook(r.key);
-    if (b && b.supported !== false) return { book: b, prog: r };
+    if (b && !state.hidden.has(b.key) && b.supported !== false) return { book: b, prog: r };
   }
   return null;
 }
@@ -1044,9 +1053,9 @@ function renderControls() {
   // 来源
   const sc = els.sourceChips;
   sc.innerHTML = '';
-  const ghCount = state.gh.filter((b) => !b.personal).length;
-  const mineCount = state.gh.filter((b) => b.personal).length;
-  const localCount = state.local.length;
+  const ghCount = state.gh.filter((b) => !b.personal && !state.hidden.has(b.key)).length;
+  const mineCount = state.gh.filter((b) => b.personal && !state.hidden.has(b.key)).length;
+  const localCount = state.local.filter((b) => !state.hidden.has(b.key)).length;
   if (state.source === 'mine' && mineCount === 0) state.source = 'all';
   sc.appendChild(chip('全部', state.source === 'all', ghCount + mineCount + localCount, () => setSource('all'), 'all'));
   sc.appendChild(chip('GitHub', state.source === 'github', ghCount, () => setSource('github'), 'github'));
@@ -1069,7 +1078,7 @@ function renderControls() {
 }
 
 function renderStat() {
-  const total = allBooks().length, list = filteredBooks().length;
+  const total = visibleBooks().length, list = filteredBooks().length;
   let text;
   if (state.managing) text = `已选 ${state.selected.size} 本 · 点封面勾选`;
   else if (state.ghStatus === 'loading' && total === 0) text = '正在同步 GitHub 书库…';
@@ -1133,7 +1142,7 @@ function renderGrid() {
   grid.innerHTML = '';
   empty.innerHTML = '';
   const list = filteredBooks();
-  const total = allBooks().length;
+  const total = visibleBooks().length;
 
   if (!list.length) {
     grid.hidden = true;
@@ -1141,11 +1150,12 @@ function renderGrid() {
     if (state.ghStatus === 'loading' && total === 0) {
       empty.appendChild(h('div', { class: 'empty' }, h('div', { class: 'spinner dark' }), h('div', { class: 'empty-t', text: '正在同步 GitHub 书库…' })));
     } else if (total === 0) {
+      const hiddenNote = state.hidden.size ? `本机有 ${state.hidden.size} 本书被隐藏，可在「设置 → 记录与数据」恢复显示。` : '';
       empty.appendChild(h('div', { class: 'empty' },
         h('div', { class: 'empty-ic', html: icon('book', 34) }),
         h('div', { class: 'empty-t', text: state.ghStatus === 'error' ? '书架还是空的' : '书架还空着' }),
-        h('div', { class: 'empty-s', text: '可以把本机文件导入到本机书架，或上传到 GitHub 仓库的 books/ 目录；任何放在 books/ 里的书都会自动出现在这里。' }),
-        h('div', { class: 'empty-actions' },
+        h('div', { class: 'empty-s', text: hiddenNote || '可以把本机文件导入到本机书架，或上传到 GitHub 仓库的 books/ 目录；任何放在 books/ 里的书都会自动出现在这里。' }),
+        hiddenNote ? null : h('div', { class: 'empty-actions' },
           h('button', { class: 'btn primary', type: 'button', html: icon('import', 17) + '<span>导入本机文件</span>', onclick: () => els.fileLocal.click() }),
           h('button', { class: 'btn soft', type: 'button', html: icon('cloud-up', 17) + '<span>上传到 GitHub</span>', onclick: () => pickUploadFiles() }),
         ),
@@ -1178,6 +1188,7 @@ function renderManageBar() {
   els.manageCount.textContent = `已选 ${state.selected.size} 本`;
   const note = state.selected.size === 0;
   const mineSel = allBooks().filter((b) => state.selected.has(b.key) && b.source === 'github' && b.personal).length;
+  const localSel = allBooks().filter((b) => state.selected.has(b.key) && b.source === 'local').length;
   els.mMove.disabled = note;
   els.mDelete.disabled = note;
   els.mMove.classList.toggle('disabled', note);
@@ -1186,6 +1197,11 @@ function renderManageBar() {
     els.mPublish.disabled = mineSel === 0;
     els.mPublish.classList.toggle('disabled', mineSel === 0);
     els.mPublish.title = mineSel ? `把选中的 ${mineSel} 本发布到公用书库` : '先选中「我的上传」里的书';
+  }
+  if (els.mSync) {
+    els.mSync.disabled = localSel === 0;
+    els.mSync.classList.toggle('disabled', localSel === 0);
+    els.mSync.title = localSel ? `把选中的 ${localSel} 本机书同步到我的上传区（本机那份会合并过去）` : '先选中「本机」书架里的书';
   }
 }
 
@@ -1224,13 +1240,18 @@ async function openBookMenu(book) {
     if (book.personal) {
       actions.push({ label: '发布到公用书库…', icon: 'cloud-up', value: 'publish', hint: '发布后所有使用书库的人都能看到' });
     }
+  } else {
+    actions.push({ label: '同步到我的上传区', icon: 'cloud-up', value: 'sync', hint: '上传到 GitHub 个人区，多端可见；本机这份自动合并过去' });
   }
-  actions.push({ label: '分享给…', icon: 'share', value: 'share', hint: book.source === 'local' ? '本机书会先上传到仓库再分享' : '发一条消息，对方点开就能读' });
+  actions.push({ label: '分享给…', icon: 'share', value: 'share', hint: book.source === 'local' ? '先同步到个人上传区，再发分享消息' : '发一条消息，对方点开就能读' });
   actions.push(
     { label: '重命名', icon: 'edit', value: 'rename' },
     { label: '移动到…', icon: 'move', value: 'move' },
-    { label: '删除', icon: 'trash', danger: true, value: 'delete' },
   );
+  if (book.source === 'github') {
+    actions.push({ label: '从本机书架隐藏', icon: 'eye-off', value: 'hide', hint: '只在这台设备不显示，不删 GitHub 内容与离线缓存；可在设置里恢复' });
+  }
+  actions.push({ label: book.source === 'github' ? '删除（同时删 GitHub）' : '删除本机文件', icon: 'trash', danger: true, value: 'delete' });
   const place = book.source === 'github'
     ? (book.personal ? `我的上传 · ${book.folder ? book.folder + '/' : ''}${book.name}` : `GitHub 书库 · ${book.folder ? book.folder + '/' : '根目录'}${book.name}`)
     : `本机书架 · ${book.folder ? book.folder + '/' : '根目录'}${book.name}`;
@@ -1243,10 +1264,42 @@ async function openBookMenu(book) {
   else if (choice === 'cache') cacheBook(book);
   else if (choice === 'uncache') uncacheBook(book);
   else if (choice === 'publish') publishBooks([book]);
+  else if (choice === 'sync') syncLocalBooks([book]);
+  else if (choice === 'hide') hideBook(book);
   else if (choice === 'share') shareBook(book);
   else if (choice === 'rename') renameBook(book);
   else if (choice === 'move') moveBooks([book]);
   else if (choice === 'delete') deleteBooks([book]);
+}
+
+// ---------- 本机隐藏（只影响这台设备的书架显示） ----------
+function persistHidden(next) {
+  state.hidden = new Set(next || []);
+  setHiddenKeys(Array.from(state.hidden));
+}
+function hideBook(book) {
+  if (!book || state.hidden.has(book.key)) return;
+  persistHidden([...state.hidden, book.key]);
+  state.selected.delete(book.key);
+  renderAll();
+  updateSettingsLive();
+  toast('已从本机书架隐藏；不删 GitHub 内容，可在「设置 → 记录与数据」恢复', { duration: 3600 });
+}
+function unhideBook(key) {
+  if (!state.hidden.has(key)) return;
+  const next = new Set(state.hidden);
+  next.delete(key);
+  persistHidden(next);
+  renderAll();
+  updateSettingsLive();
+  toast('已恢复到书架');
+}
+function unhideAll() {
+  if (!state.hidden.size) return;
+  persistHidden([]);
+  renderAll();
+  updateSettingsLive();
+  toast('已恢复全部隐藏的书');
 }
 
 async function cacheBook(book) {
@@ -1404,13 +1457,20 @@ async function deleteBooks(books) {
   if (!books.length) return;
   const gh = books.filter((b) => b.source === 'github');
   const loc = books.filter((b) => b.source === 'local');
-  const parts = [];
-  if (gh.length) parts.push(`${gh.length} 本在 GitHub 书库（会在仓库里提交一次删除）`);
-  if (loc.length) parts.push(`${loc.length} 本在本机书架`);
+  const lines = [];
+  if (gh.length) {
+    const mine = gh.filter((b) => b.personal).length;
+    const pub = gh.length - mine;
+    const where = [mine ? `我的上传区 ${mine} 本` : '', pub ? `公用书库 ${pub} 本` : ''].filter(Boolean).join('、');
+    lines.push(`· ${gh.length} 本 GitHub 书${where ? `（${where}）` : ''}：会从 GitHub 仓库删除，所有设备同步消失，可在「操作记录」里撤销。`);
+  }
+  if (loc.length) {
+    lines.push(`· ${loc.length} 本本机书：只删除这台设备上的文件，不影响 GitHub 书库，删除后无法恢复。`);
+  }
   const ok = await confirmDialog({
     title: books.length === 1 ? `删除《${books[0].title}》？` : `删除 ${books.length} 本书？`,
-    message: `将删除：${parts.join('；')}。\n对应的阅读进度与书签也会一起清除。GitHub 书库里的删除可以稍后在「操作记录」里撤销；本机书删除后无法恢复。`,
-    confirmText: '删除', cancelText: '保留', danger: true, iconName: 'trash',
+    message: `${lines.join('\n')}\n对应的阅读进度与书签也会一起清除。\n只想让某本书不在这台设备显示、但保留 GitHub 内容，请在书本「⋯」菜单里选「从本机书架隐藏」。`,
+    confirmText: gh.length ? '删除 GitHub 上的书' : '删除本机文件', cancelText: '保留', danger: true, iconName: 'trash',
   });
   if (!ok) return;
   const loading = loadingOverlay('正在删除…');
@@ -1423,6 +1483,7 @@ async function deleteBooks(books) {
       treeSha = (del && del.commit) || treeSha;
       removeProgress(b.key); removeAllMarks(b.key); done++;
       await cacheDelete(b.key).catch(() => {});
+      if (state.hidden.delete(b.key)) persistHidden(state.hidden);
     } catch (e) {
       if (e && e.status === 404) { removeProgress(b.key); removeAllMarks(b.key); done++; await cacheDelete(b.key).catch(() => {}); }
       else { fails.push(`${b.name}：${(e && e.message) || e}`); if (e && (e.status === 401 || e.status === 403)) break; }
@@ -1507,10 +1568,182 @@ async function doImportLocal(entries) {
     }
     renderAll();
     updateSettingsLive();
+    // 可选：导入后自动同步到我的上传区（默认关闭；需已设置用户名与 Token）
+    if (res.added.length && getPrefs().autoSyncLocal) {
+      const cfg = getGH();
+      if (cfg.token && state.user) await syncLocalBooks(res.added.map(toBookFromLocal), { auto: true });
+      else toast('已导入，但未自动同步：请先在「设置」填好用户名与 GitHub Token', { duration: 4200 });
+    }
   } catch (e) {
     loading.close();
     toast(`导入失败：${(e && e.message) || e}`, { type: 'error', duration: 4200 });
   }
+}
+
+// ---------- 本机书同步到「我的上传区」（上传后合并本机记录，不留两份） ----------
+async function ensureSyncReady({ auto = false } = {}) {
+  const cfg = getGH();
+  if (!cfg.owner || !cfg.repo) {
+    if (!auto) { toast('请先在「设置」填写 GitHub 仓库'); switchTab('settings'); }
+    return null;
+  }
+  if (!cfg.token) {
+    if (auto) { toast('自动同步未执行：还没有 GitHub Token', { duration: 3600 }); return null; }
+    const go = await confirmDialog({
+      title: '需要 GitHub Token',
+      message: '同步到 GitHub 个人上传区需要先在「设置」里填写 Token（只授权本仓库，权限选 Contents: Read and write）。现在去设置吗？',
+      confirmText: '去设置', cancelText: '取消',
+    });
+    if (go) switchTab('settings');
+    return null;
+  }
+  if (!state.user) {
+    if (auto) { toast('自动同步未执行：请先设置用户名', { duration: 3600 }); return null; }
+    const ok = await openUserDialog({ firstRun: false });
+    if (!ok || !state.user) return null;
+  }
+  return cfg;
+}
+
+/** 上传成功后把本机书合并成 GitHub 书：进度/书签迁到 gh: 键、写入离线缓存、删掉本机记录 */
+async function absorbLocalToGh(localBook, rel, { bytes, sha } = {}) {
+  const name = basename(rel);
+  const folder = localBook.folder || '';
+  migrateKey(localBook.key, 'gh:' + rel, { folder, name, title: bookTitle(name) });
+  if (bytes && bytes.byteLength) {
+    try {
+      await cachePut({
+        key: 'gh:' + rel, path: rel, name,
+        sha: sha || localBook.sha || '', size: bytes.byteLength, blob: new Blob([bytes]),
+      });
+    } catch { /* 离线缓存失败不影响同步 */ }
+  }
+  let merged = true;
+  try { await deleteLocalMany([localBook.id]); } catch { merged = false; }
+  state.selected.delete(localBook.key);
+  return { merged };
+}
+
+/**
+ * 把本机书同步到我的上传区（books/_users/<用户名>/<原目录>/<文件名>）。
+ * 上传成功后本机那份合并为 GitHub 书（不留两份，多端可见，离线缓存照常可读）。
+ * auto=true 时不弹冲突窗：同内容跳过/合并，同名不同内容自动改名。
+ */
+async function syncLocalBooks(books, { auto = false } = {}) {
+  const locals = (books || []).filter((b) => b && b.source === 'local');
+  if (!locals.length) return;
+  const cfg = await ensureSyncReady({ auto });
+  if (!cfg) return;
+  const prep = loadingOverlay(auto ? '正在自动同步到我的上传区…' : '正在读取本机文件…');
+  const items = [];
+  const skipped = [];
+  try {
+    for (let i = 0; i < locals.length; i++) {
+      const b = locals[i];
+      prep.update(`正在读取 ${i + 1}/${locals.length}：${b.name}`);
+      const info = detectFormat(b.name);
+      if (!info) { skipped.push(`${b.name}（不支持的格式）`); continue; }
+      if (!info.supported) { skipped.push(`${b.name}（${info.note || '暂不支持的格式'}）`); continue; }
+      if ((b.size || 0) > 95 * 1024 * 1024) { skipped.push(`${b.name}（超过 95 MB 限制）`); continue; }
+      const safe = sanitizeName(b.name);
+      if (!safe.ok) { skipped.push(`${b.name}（${safe.error}）`); continue; }
+      if (/^[_.]/.test(safe.name)) { skipped.push(`${b.name}（以 _ 或 . 开头的文件名不会显示在书架）`); continue; }
+      try {
+        const bytes = await getLocalBytes(b.id);
+        if (!bytes || !bytes.byteLength) { skipped.push(`${b.name}（文件为空）`); continue; }
+        const sha = await gitBlobSha(bytes);
+        items.push({ name: safe.name, folder: b.folder || '', sha, bytes, book: b });
+      } catch (e) { skipped.push(`${b.name}（${(e && e.message) || '读取失败'}）`); }
+    }
+  } finally {
+    prep.close();
+  }
+  if (!items.length) {
+    toast(`没有可同步的文件${skipped.length ? '：' + skipped[0] : ''}`, { type: 'error', duration: 4200 });
+    return;
+  }
+  const existing = state.gh.filter((b) => b.personal).map((b) => ({ name: b.name, folder: b.folder || '', sha: b.sha || '', path: b.path }));
+  const folders = Array.from(new Set(items.map((it) => it.folder)));
+  let plan = [];
+  for (const folder of folders) {
+    plan = plan.concat(classifyDest(items.filter((it) => it.folder === folder), existing, folder, 'personal'));
+  }
+  // 目标位置已有同名且内容相同的文件：不用再传，直接把本机记录合并过去
+  const exists = plan.filter((p) => p.status === 'exists');
+  const rest = plan.filter((p) => p.status !== 'exists');
+  let merged = 0; const mergeFails = [];
+  for (const it of exists) {
+    const rel = joinPath(personalDir(state.user, it.folder), it.name);
+    const res = await absorbLocalToGh(it.book, rel, { bytes: it.bytes, sha: it.sha });
+    merged++;
+    if (!res.merged) mergeFails.push(`${it.name}：已合并但本机记录未移除`);
+  }
+  if (!rest.length) {
+    const bits = [];
+    if (merged) bits.push(`已合并 ${merged} 本到我的上传区（已有相同文件）`);
+    if (skipped.length) bits.push(`跳过 ${skipped.length} 个`);
+    if (mergeFails.length) bits.push(mergeFails[0]);
+    toast(bits.join('；') || '没有可同步的文件', { type: mergeFails.length ? 'error' : 'info', duration: 4600 });
+    await refreshAfterChange();
+    if (!state.local.length && state.source === 'local') { state.source = 'all'; renderAll(); }
+    return;
+  }
+  const namesByFolder = new Map(folders.map((f) => [f, new Set(existing.filter((b) => (b.folder || '') === f).map((b) => b.name))]));
+  const dirOf = (it) => personalDir(state.user, it.folder);
+  const existingOf = (it) => namesByFolder.get(it.folder) || new Set();
+  let picks;
+  if (auto) {
+    picks = [];
+    const used = new Map(folders.map((f) => [f, new Set(namesByFolder.get(f) || [])]));
+    for (const it of rest) {
+      const set = used.get(it.folder) || new Set();
+      let name = it.name;
+      if (set.has(name)) name = uniqueName(name, set);
+      set.add(name);
+      used.set(it.folder, set);
+      picks.push({ item: it, name });
+    }
+  } else {
+    picks = await uploadConfirmDialog(rest, { mode: 'sync', skipped, dirOf, existingOf });
+    if (!picks) {
+      // 用户取消：不传新文件，但已确认「同内容合并」的本机记录仍保留合并结果
+      if (merged) { toast(`已合并 ${merged} 本已存在的相同文件`); await refreshAfterChange(); }
+      return;
+    }
+  }
+  let done = 0; const fails = [];
+  let treeSha = '';
+  if (picks && picks.length) {
+    const loading = loadingOverlay(`正在同步 0/${picks.length}…`);
+    for (let i = 0; i < picks.length; i++) {
+      const p = picks[i];
+      const it = p.item;
+      const b = it.book;
+      const rel = joinPath(personalDir(state.user, it.folder), p.name);
+      loading.update(`正在同步 ${i + 1}/${picks.length}：${p.name}`);
+      try {
+        const up = await GH.uploadBook(cfg, rel, it.bytes, { message: opMessage(`同步：${rel}`, state.user) });
+        treeSha = (up && up.commit) || treeSha;
+        const res = await absorbLocalToGh(b, rel, { bytes: it.bytes, sha: it.sha });
+        if (!res.merged) fails.push(`${it.name}：已上传，但本机记录未移除`);
+        done++;
+      } catch (e) {
+        fails.push(`${it.name}：${(e && e.message) || e}`);
+        if (e && (e.status === 401 || e.status === 403)) break;
+      }
+    }
+    loading.close();
+  }
+  const dest = `books/${personalDir(state.user)}`;
+  const bits = [];
+  if (done || merged) bits.push(`已同步 ${done + merged} 本到 ${dest}（本机已合并，多端可见）`);
+  if (skipped.length) bits.push(`跳过 ${skipped.length} 个`);
+  if (fails.length) bits.push(`${fails.length} 个未完成：${fails[0]}`);
+  const allFails = mergeFails.concat(fails);
+  if (!bits.length) bits.push('没有可同步的文件');
+  toast(bits.join('；'), { type: allFails.length ? 'error' : 'info', duration: 4800 });
+  await refreshAfterChange({ expectHead: treeSha });
+  if (!state.local.length && state.source === 'local') { state.source = 'all'; renderAll(); }
 }
 
 async function pickUploadFiles() {
@@ -1654,17 +1887,28 @@ async function doUpload(files, target, scope = 'personal') {
  * plan: classifyDest 的结果；opts: { target, personal, mode: 'upload'|'publish', skipped, existingNames }
  * 返回 Promise<Array<{item, name}> | null>；null 表示取消
  */
-function uploadConfirmDialog(plan, { target = '', personal = true, mode = 'upload', skipped = [], existingNames = new Set() } = {}) {
+function uploadConfirmDialog(plan, { target = '', personal = true, mode = 'upload', skipped = [], existingNames = new Set(), dirOf = null, existingOf = null } = {}) {
   return new Promise((resolve) => {
     let done = false;
     const finish = (val) => { if (done) return; done = true; resolve(val); s.close(); };
     const baseDir = personal ? personalDir(state.user, target) : target;
-    const verb = mode === 'publish' ? '发布' : '上传';
+    const verb = mode === 'publish' ? '发布' : mode === 'sync' ? '同步' : '上传';
+    const perItemDir = typeof dirOf === 'function';
+    const rowDir = (it) => (perItemDir ? dirOf(it) : baseDir);
+    const namesOf = (it) => (typeof existingOf === 'function' ? existingOf(it) : existingNames);
     const rows = [];
     const body = h('div', { class: 'ui-dialog up-dialog' });
-    body.appendChild(h('div', { class: 'up-dest', text: `目标位置：books/${baseDir}${target ? '/' : ''}` }));
+    if (perItemDir) body.appendChild(h('div', { class: 'up-dest', text: `目标位置：books/${personalDir(state.user)}/（保留每本书的本机目录）` }));
+    else body.appendChild(h('div', { class: 'up-dest', text: `目标位置：books/${baseDir}${target ? '/' : ''}` }));
     if (skipped.length) {
       body.appendChild(h('div', { class: 'up-skipped', text: `已忽略 ${skipped.length} 个文件：${skipped.slice(0, 3).join('、')}${skipped.length > 3 ? ' 等' : ''}` }));
+    }
+    const bigCount = plan.filter((it) => {
+      const size = Number(it.size || (it.book && it.book.size) || (it.bytes && it.bytes.byteLength) || 0);
+      return size > 50 * 1024 * 1024;
+    }).length;
+    if (bigCount) {
+      body.appendChild(h('div', { class: 'up-skipped', text: `有 ${bigCount} 个文件超过 50 MB：GitHub 会警告大文件、仓库会明显变大，手机上传也较慢（超过 95 MB 无法上传）。` }));
     }
     const listEl = h('div', { class: 'up-list' });
     body.appendChild(listEl);
@@ -1673,12 +1917,18 @@ function uploadConfirmDialog(plan, { target = '', personal = true, mode = 'uploa
     const cancelBtn = h('button', { class: 'btn ghost', type: 'button', text: '取消', onclick: () => finish(null) });
     body.appendChild(h('div', { class: 'ui-dialog-actions' }, cancelBtn, okBtn));
 
-    const usedPrefill = new Set(existingNames);
+    const usedByDir = new Map();
+    const usedFor = (it) => {
+      const dir = rowDir(it);
+      if (!usedByDir.has(dir)) usedByDir.set(dir, new Set(namesOf(it)));
+      return usedByDir.get(dir);
+    };
     plan.forEach((it) => {
-      const row = { it, include: it.status === 'new' || it.status === 'rename', name: it.name, input: null, subEl: null, destEl: null, err: h('div', { class: 'ui-field-err up-row-err' }) };
+      const row = { it, include: it.status === 'new' || it.status === 'rename', name: it.name, input: null, subEl: null, destEl: null, dir: rowDir(it), nameSet: namesOf(it), err: h('div', { class: 'ui-field-err up-row-err' }) };
       if (it.status === 'rename' || (it.status === 'dup' && it.conflictName)) {
-        row.name = uniqueName(it.name, usedPrefill);
-        usedPrefill.add(row.name);
+        const used = usedFor(it);
+        row.name = uniqueName(it.name, used);
+        used.add(row.name);
       }
       if (it.status === 'dup') row.include = false;
       rows.push(row);
@@ -1741,22 +1991,23 @@ function uploadConfirmDialog(plan, { target = '', personal = true, mode = 'uploa
           const r = sanitizeName(withSameExt(row.input.value.trim(), it.name));
           if (!r.ok) { row.err.textContent = r.error; bad = true; row.item.classList.add('bad'); return; }
           if (/^[_.]/.test(r.name)) { row.err.textContent = '文件名不能以 _ 或 . 开头（这类文件不会显示在书架）'; bad = true; row.item.classList.add('bad'); return; }
-          if (existingNames.has(r.name)) { row.err.textContent = '目标目录已有同名文件，请换一个名字'; bad = true; row.item.classList.add('bad'); return; }
+          if (row.nameSet.has(r.name)) { row.err.textContent = '目标目录已有同名文件，请换一个名字'; bad = true; row.item.classList.add('bad'); return; }
           finalName = r.name;
           row.name = finalName;
         }
-        if (chosen.has(finalName)) {
+        const nameKey = `${row.dir}\u0000${finalName}`;
+        if (chosen.has(nameKey)) {
           row.err.textContent = '文件名与其他待处理文件重复，请换一个名字';
           bad = true; row.item.classList.add('bad');
           return;
         }
-        chosen.add(finalName);
+        chosen.add(nameKey);
         row.name = finalName;
         row.item.classList.add('on');
-        if (row.destEl) row.destEl.textContent = `将${verb}为 books/${joinPath(baseDir, finalName)}`;
+        if (row.destEl) row.destEl.textContent = `将${verb}为 books/${joinPath(row.dir, finalName)}`;
         count++;
       });
-      okBtn.textContent = mode === 'publish' ? `发布 ${count} 本` : `确认上传 ${count} 个`;
+      okBtn.textContent = mode === 'publish' ? `发布 ${count} 本` : mode === 'sync' ? `确认同步 ${count} 本` : `确认上传 ${count} 个`;
       okBtn.disabled = bad || count === 0;
       if (bad) return null;
       return rows.filter((r) => r.item.classList.contains('on')).map((r) => ({ item: r.it, name: r.name }));
@@ -1766,9 +2017,10 @@ function uploadConfirmDialog(plan, { target = '', personal = true, mode = 'uploa
       if (picks && picks.length) finish(picks);
     });
     sync();
+    const sheetTitle = mode === 'publish' ? '发布到公用书库' : mode === 'sync' ? '同步到我的上传区' : (personal ? '上传到我的上传区' : '上传到公用书库');
     const s = openSheet({
-      title: mode === 'publish' ? '发布到公用书库' : (personal ? '上传到我的上传区' : '上传到公用书库'),
-      subtitle: '确认要上传的文件：同内容默认跳过，同名不同内容请改名',
+      title: sheetTitle,
+      subtitle: mode === 'sync' ? '本机那份会合并到 GitHub 个人上传区；同名同内容跳过，同名不同内容请改名' : '确认要上传的文件：同内容默认跳过，同名不同内容请改名',
       body,
       className: 'ui-dialog-sheet up-sheet',
       onClose: () => { if (!done) { done = true; resolve(null); } },
@@ -1906,14 +2158,15 @@ async function shareBook(book) {
   let target = book;
   if (book.source === 'local') {
     const go = await confirmDialog({
-      title: '先上传再分享',
-      message: `《${book.title}》现在只在本机。分享前会先把它上传到你的个人上传区，再发消息给对方。`,
-      confirmText: '上传并分享', cancelText: '取消',
+      title: '先同步再分享',
+      message: `《${book.title}》现在只在本机。分享前会先同步到你的个人上传区（本机这份会合并过去，多端可见），再发消息给对方。`,
+      confirmText: '同步并分享', cancelText: '取消',
     });
     if (!go) return;
-    const loading = loadingOverlay('正在上传到我的上传区…');
+    const loading = loadingOverlay('正在同步到我的上传区…');
     try {
       const bytes = await getLocalBytes(book.id);
+      if (!bytes || !bytes.byteLength) throw new Error('文件内容为空');
       const folder = book.folder || '';
       const pdir = personalDir(state.user, folder);
       let rel = joinPath(pdir, book.name);
@@ -1926,11 +2179,13 @@ async function shareBook(book) {
       }
       let upTree = '';
       if (!exist) {
-        const up = await GH.uploadBook(cfg, rel, bytes, { message: opMessage(`上传：${rel}`, state.user) });
+        const up = await GH.uploadBook(cfg, rel, bytes, { message: opMessage(`同步：${rel}`, state.user) });
         upTree = (up && up.commit) || '';
       }
+      const absorbed = await absorbLocalToGh(book, rel, { bytes, sha });
       loading.close();
       await refreshAfterChange({ expectHead: upTree });
+      if (!absorbed.merged) toast('已同步，但本机旧记录未移除，可在本机书架手动删除', { type: 'info', duration: 3600 });
       target = state.gh.find((x) => x.path === rel);
       if (!target) {
         const name = basename(rel);
@@ -1939,7 +2194,7 @@ async function shareBook(book) {
       }
     } catch (e) {
       loading.close();
-      toast(`上传失败，未发送分享：${(e && e.message) || e}`, { type: 'error', duration: 4200 });
+      toast(`同步失败，未发送分享：${(e && e.message) || e}`, { type: 'error', duration: 4200 });
       return;
     }
   }
@@ -2137,6 +2392,20 @@ function buildSettings() {
     else if (st && st.message) toast(`未同步：${st.message}`, { type: 'info', duration: 3800 });
   });
 
+  // 导入后自动同步到我的上传区（默认关闭）
+  const autoSyncRow = h('div', { class: 'rset-chips', id: 'set-autosync' });
+  const autoSyncBtns = [['on', '自动同步'], ['off', '不自动同步']].map(([v, label]) => {
+    const b = h('button', {
+      class: `chip ${((v === 'on') === !!prefs.autoSyncLocal) ? 'active' : ''}`, type: 'button', text: label, dataset: { v },
+      onclick: () => {
+        prefs = setPrefs({ autoSyncLocal: v === 'on' });
+        autoSyncBtns.forEach(([vv, bb]) => bb.classList.toggle('active', (vv === 'on') === !!prefs.autoSyncLocal));
+      },
+    });
+    autoSyncRow.appendChild(b);
+    return [v, b];
+  });
+
   page.appendChild(h('section', { class: 'card set-card' },
     h('div', { class: 'ctitle' }, '账号与同步', h('small', { text: '个人上传区 · 阅读进度 · 书签' })),
     userNowEl,
@@ -2151,6 +2420,10 @@ function buildSettings() {
     syncPathEl,
     h('div', { class: 'set-actions' }, syncSaveBtn),
     syncStatusEl,
+    h('div', { class: 'set-sub' }),
+    h('div', { class: 'set-subtitle', text: '本机文件同步' }),
+    h('p', { class: 'set-desc slim', text: '默认关闭。开启后导入本机文件会自动上传到 books/_users/<用户名>/ 并合并本机记录（不留两份、多端可见）；同名不同内容自动改名，同内容跳过。仓库可被有权限的人读取，请勿同步敏感文件；单文件上限 95 MB。' }),
+    h('div', { class: 'set-inline' }, h('span', { class: 'rset-label inline', text: '导入后自动同步' }), autoSyncRow),
   ));
 
   // ======== 3) 阅读与缓存（默认阅读偏好 + 离线缓存；H5 另有界面版式） ========
@@ -2239,12 +2512,14 @@ function buildSettings() {
   // ======== 4) 记录、存储与关于 ========
   const histBtn = h('button', { class: 'btn soft', type: 'button', id: 'set-history-btn', html: icon('history', 16) + '<span>查看操作记录</span>' });
   histBtn.addEventListener('click', () => openHistorySheet());
+  const hiddenBox = h('div', { class: 'hidden-box', id: 'set-hidden-box' });
   const storageEl = h('div', { class: 'set-storage', id: 'set-storage' });
   const techEl = h('div', { class: 'set-storage set-tech', id: 'set-tech' });
   page.appendChild(h('section', { class: 'card set-card about-card' },
     h('div', { class: 'ctitle' }, '记录与数据', h('small', { text: '本机数据只在这台设备' })),
     h('div', { class: 'set-actions' }, histBtn),
     h('p', { class: 'set-hint', text: '上传、发布、改名、移动、删除都可一键撤销；同步进度与分享消息不算在内。' }),
+    hiddenBox,
     storageEl,
     h('details', { class: 'set-fold' },
       h('summary', { text: '技术信息' }),
@@ -2266,10 +2541,40 @@ function buildSettings() {
     h('div', { id: 'updater-body' }),
   ));
 
-  setUi = { statusEl, metaEl, storageEl, techEl, syncPrefsUi, layoutBtns, layoutNow, syncStatusEl, cacheStatEl, cacheClearBtn, userNowEl, userBtn, userListEl };
+  setUi = { statusEl, metaEl, storageEl, techEl, syncPrefsUi, layoutBtns, layoutNow, syncStatusEl, cacheStatEl, cacheClearBtn, userNowEl, userBtn, userListEl, hiddenBox };
   renderSettingsStatus();
+  renderHiddenBox();
   updateSettingsLive();
   updateLayoutUi();
+}
+
+/** 设置页「本机隐藏」：列出被隐藏的书并可恢复（只影响本机显示，云端/缓存都保留） */
+function renderHiddenBox() {
+  const box = setUi.hiddenBox;
+  if (!box) return;
+  box.innerHTML = '';
+  const keys = Array.from(state.hidden);
+  const head = h('div', { class: 'hidden-head' },
+    h('span', { text: `本机隐藏 ${keys.length} 本（不删 GitHub 内容与缓存）` }),
+  );
+  if (keys.length > 1) {
+    head.appendChild(h('button', { class: 'link-btn strong', type: 'button', text: '全部恢复', onclick: () => unhideAll() }));
+  }
+  box.appendChild(head);
+  if (!keys.length) {
+    box.appendChild(h('div', { class: 'hidden-empty', text: '没有隐藏的书。在 GitHub 书的「⋯」菜单里选「从本机书架隐藏」，只让这台设备不显示，云端与离线缓存都保留。' }));
+    return;
+  }
+  keys.forEach((key) => {
+    const b = findBook(key);
+    const name = b ? b.title : (key.startsWith('gh:') ? basename(key.slice(3)) : key);
+    const src = b ? (b.source === 'local' ? '本机' : b.personal ? '我的上传' : 'GitHub 书库') : '当前书架没有这本书';
+    box.appendChild(h('div', { class: 'hidden-row' },
+      h('span', { class: 'hidden-name', text: name, title: key }),
+      h('span', { class: 'hidden-src', text: src }),
+      h('button', { class: 'hidden-act', type: 'button', text: '恢复', onclick: () => unhideBook(key) }),
+    ));
+  });
 }
 
 function inputEl(type, value, placeholder) {
@@ -2298,6 +2603,7 @@ async function updateSettingsLive() {
   else setUi.metaEl.textContent = '尚未同步';
   updateSyncUi();
   renderUserUi();
+  renderHiddenBox();
   // 应用内更新面板（APK 阶段接入 updater.js 后才有 window.Updater）
   try { if (window.Updater && typeof window.Updater.render === 'function') window.Updater.render(); } catch { /* ignore */ }
   try {

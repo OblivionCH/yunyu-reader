@@ -8,7 +8,7 @@
  * GitHub Actions 自动签名构建、生成 version.json 并发布 Release。
  */
 window.UPDATER_CONFIG = {
-  appVersion: '1.0.0',                 /* 与 build.gradle versionName 保持一致（原生端实际以 getVersion() 为准） */
+  appVersion: '1.0.1',                 /* 与 build.gradle versionName 保持一致（原生端实际以 getVersion() 为准） */
   githubRepo: 'OblivionCH/yunyu-reader',              /* owner/repo */
   /* 占位符：{repo} {version} {tag} {file} */
   mirrors: [

@@ -566,3 +566,20 @@ html[data-layout="desktop"] body.reading .ui-toasts.top{top:20px;bottom:auto}
 .mirror-item i.bad{background:var(--danger)}
 .mirror-item span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mirror-item button{border:0;background:none;color:var(--muted);cursor:pointer;font-size:13px;padding:2px 4px;line-height:1}
+
+/* 管理栏新增「同步」：窄屏时操作区可横向滚动，不挤压按钮 */
+.m-count{flex:none}
+.m-actions{min-width:0;overflow-x:auto;scrollbar-width:none;-ms-overflow-style:none}
+.m-actions::-webkit-scrollbar{display:none}
+
+/* 设置页：本机隐藏列表 */
+.hidden-box{margin-top:12px;border-top:1px dashed var(--line);padding-top:10px}
+.hidden-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--muted);line-height:1.5}
+.hidden-head .link-btn{flex:none}
+.hidden-empty{font-size:12px;color:var(--muted);line-height:1.65;margin-top:5px}
+.hidden-row{display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px dashed var(--line)}
+.hidden-row:last-child{border-bottom:0;padding-bottom:0}
+.hidden-name{flex:1;min-width:0;font-size:12.5px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hidden-src{flex:none;font-size:11px;color:var(--muted)}
+.hidden-act{flex:none;border:0;background:var(--soft);color:var(--brand);border-radius:8px;padding:5px 9px;font-size:11.5px;font-weight:650;cursor:pointer}
+.hidden-act:active{transform:scale(.97)}
