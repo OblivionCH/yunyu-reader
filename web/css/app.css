@@ -545,6 +545,8 @@ html[data-layout="desktop"] body.reading .ui-toasts.top{top:20px;bottom:auto}
 .upd-card p{margin:4px 0 0;color:#52636f;font-size:12px;line-height:1.6;word-break:break-word}
 .upd-progress{height:6px;border-radius:4px;background:#dbe7ee;overflow:hidden;margin:7px 0 3px}
 .upd-progress div{height:100%;border-radius:4px;background:linear-gradient(90deg,#4b86a9,#3d6e8f);transition:width .25s}
+.upd-progress.indet div{animation:upd-indet 1.1s ease-in-out infinite}
+@keyframes upd-indet{0%{transform:translateX(-100%)}100%{transform:translateX(330%)}}
 #updater-body .muted{color:var(--muted);font-size:12px;line-height:1.6;margin:6px 0}
 #updater-body .small{font-size:12px}
 #updater-body .btn-grid{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}

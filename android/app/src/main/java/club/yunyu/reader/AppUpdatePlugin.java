@@ -62,7 +62,12 @@ public class AppUpdatePlugin extends Plugin {
     public void downloadAndInstall(PluginCall call) {
         JSArray urls = call.getArray("urls");
         String sha256 = call.getString("sha256");
-        long expectedSize = call.getLong("size", 0L);
+        /* 注意：不能用 call.getLong("size", 0L)——Capacitor 的 getLong 只认 Long，
+         * JS 传来的普通整数经 org.json 解析是 Integer，会直接落回默认值 0，
+         * 导致下载时 expectedSize 恒为 0、进度事件一次也不发（进度条停在 0%）。 */
+        JSObject data = call.getData();
+        Object sizeValue = data == null ? null : data.opt("size");
+        final long expectedSize = sizeValue instanceof Number ? ((Number) sizeValue).longValue() : 0L;
         if (urls == null || urls.length() == 0 || sha256 == null || sha256.isEmpty()) {
             call.reject("缺少镜像地址或 SHA-256 校验值");
             return;
@@ -173,6 +178,12 @@ public class AppUpdatePlugin extends Plugin {
         conn.setRequestMethod("GET");
         int code = conn.getResponseCode();
         if (code != 200) throw new Exception("HTTP " + code + " · " + url);
+        /* 进度分母：优先用清单里的 size；清单没给时退回响应头 Content-Length（不影响末尾按清单 size 校验） */
+        long progressTotal = expectedSize;
+        if (progressTotal <= 0) {
+            long cl = conn.getContentLengthLong();
+            if (cl > 0) progressTotal = cl;
+        }
         File tmp = new File(getContext().getCacheDir(), APK_NAME);
         MessageDigest md = MessageDigest.getInstance("SHA-256");
         long total = 0;
@@ -185,10 +196,11 @@ public class AppUpdatePlugin extends Plugin {
                 md.update(buf, 0, n);
                 total += n;
                 long now = System.currentTimeMillis();
-                if (expectedSize > 0 && now - lastNotify > 300) {
+                if (progressTotal > 0 && now - lastNotify > 300) {
                     JSObject d = new JSObject();
-                    d.put("percent", (int) Math.min(99, total * 100 / expectedSize));
-                    notifyListeners("downloadProgress", d);
+                    d.put("percent", (int) Math.min(99, total * 100 / progressTotal));
+                    final JSObject payload = d;
+                    runOnUi(() -> notifyListeners("downloadProgress", payload));
                     lastNotify = now;
                 }
             }

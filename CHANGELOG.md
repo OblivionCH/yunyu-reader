@@ -1,5 +1,13 @@
 # 更新日志
 
+## v1.0.2 · 2026-12-29
+
+### 应用内更新进度修复
+- 修复下载时进度条不走、百分比停在 0% 的问题：原生 `AppUpdatePlugin` 读取清单 `size` 用了 Capacitor 的 `call.getLong("size", 0L)`，而它只认 `Long`（JS 传来的整数经 `org.json` 解析为 `Integer`），结果一直回落到 `0`，`expectedSize > 0` 不成立导致 `downloadProgress` 事件从未发出。改为按 `Number` 读取 `size`，并在清单缺 `size` 时用响应头 `Content-Length` 兜底；进度事件改在 UI 线程 `notifyListeners`。
+- 前端：进度百分比裁到 0~99 并节流渲染；下载刚开始（0%）显示「准备中…」流动进度条，避免看起来卡死；监听绑定失败时不再把 `progressBound` 永久置真。
+- 测试：`npm test` 新增守卫用例（禁止 `call.getLong("size"`、必须按 `Number` 读取并在 UI 线程通知），19 组全过；本地 `bash tools/build-apk.sh` 编译通过。
+- 同源修复：`apk-release-update` 技能模板 `AppUpdatePlugin.java` 同步改为按 `Number` 读取 `size`（云屿其他用该模板的 APK 升级后也会有同样的进度条问题）。
+
 ## v1.0.1 · 2026-12-29
 
 ### 本机书同步、本机隐藏与删除语义

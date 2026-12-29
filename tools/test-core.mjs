@@ -425,3 +425,15 @@ test('GitHub 链接统一走镜像，不走直链', () => {
   assert.equal(mirrorGithub(''), '');
   assert.equal(mirrorGithub(null), '');
 });
+
+test('应用内更新：原生下载进度上报不再中 getLong 的招', () => {
+  const java = fs.readFileSync(path.join(ROOT, 'android/app/src/main/java/club/yunyu/reader/AppUpdatePlugin.java'), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  assert.equal(/call\.getLong\(\s*"size"/.test(java), false, 'Capacitor 的 getLong 只认 Long，JS 整数是 Integer，会落回 0 导致进度恒为 0%');
+  assert.match(java, /instanceof Number/, 'size 必须按 Number 读取');
+  assert.match(java, /runOnUi\(\(\) -> notifyListeners\("downloadProgress"/, '进度事件在 UI 线程通知');
+  assert.match(java, /getContentLengthLong\(\)/, '清单缺 size 时用 Content-Length 兜底进度');
+  const js = fs.readFileSync(path.join(ROOT, 'web/js/updater.js'), 'utf8');
+  assert.match(js, /addListener\('downloadProgress'/, '前端监听 downloadProgress');
+  assert.match(js, /Math\.max\(0, Math\.min\(99, Math\.round\(d\.percent\)\)\)/, '进度百分比裁剪到 0~99');
+});

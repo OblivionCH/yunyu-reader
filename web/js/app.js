@@ -25,7 +25,7 @@ import { loadMessages, sendShare, visibleMessages, unreadCount, markRead, resolv
 import { actionSheet, confirmDialog, promptDialog, infoDialog, chooseFolderDialog, loadingOverlay, toast, openSheet, hasOpenSheet, closeTopSheet } from './ui.js';
 import { openBook, closeReader, isReaderOpen } from './reader.js';
 
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.0.2';
 const REPO_URL = 'https://github.com/OblivionCH/yunyu-reader';
 const IS_NATIVE = isNativeShell(); // Capacitor 原生壳（APK）为 true；H5 / 预览 / E2E 为 false
 

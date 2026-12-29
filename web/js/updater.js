@@ -362,8 +362,9 @@
         ${current.notes ? `<p class="muted small">${esc(current.notes).replace(/\n/g, '<br>')}</p>` : ''}</div>`;
     }
     if (status.state === 'downloading') {
-      html += `<div class="upd-row"><span>${esc(status.message)}${status.mirror ? ' · ' + esc(status.mirror) : ''}</span><b>${status.percent}%</b></div>
-        <div class="upd-progress"><div style="width:${status.percent}%"></div></div>`;
+      const pct = Math.max(0, Math.min(100, Number(status.percent) || 0));
+      html += `<div class="upd-row"><span>${esc(status.message)}${status.mirror ? ' · ' + esc(status.mirror) : ''}</span><b>${pct > 0 ? pct + '%' : '准备中…'}</b></div>
+        <div class="upd-progress${pct > 0 ? '' : ' indet'}"><div style="width:${pct > 0 ? pct : 30}%"></div></div>`;
     } else if (status.message) {
       html += `<p class="muted small">${esc(status.message)}</p>`;
     }
@@ -427,14 +428,15 @@
         } catch (_) {}
       }
       if (np && !progressBound && typeof np.addListener === 'function') {
-        progressBound = true;
         try {
           np.addListener('downloadProgress', d => {
             if (status.state === 'downloading' && d && typeof d.percent === 'number') {
-              status.percent = d.percent; render();
+              status.percent = Math.max(0, Math.min(99, Math.round(d.percent)));
+              render();
             }
           });
-        } catch (_) {}
+          progressBound = true;
+        } catch (_) { progressBound = false; }
       }
       /* 授权返回后续装：用户从系统「允许安装未知应用」页返回时，若已授权则自动接着安装，
        * 不用再手动点一次「继续安装」；未授权则保持 ready-install 状态等用户操作。 */
