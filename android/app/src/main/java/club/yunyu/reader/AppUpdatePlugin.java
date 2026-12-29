@@ -68,26 +68,32 @@ public class AppUpdatePlugin extends Plugin {
             return;
         }
         EXECUTOR.execute(() -> {
+            /* 先把所有镜像试完（只下载 + 校验，不调起安装）；
+             * 下载成功后再单独调 install：安装环节失败（未授权 / 无安装器）不再重跑去下一个镜像重下。 */
+            File apk = null;
             String lastError = "所有镜像均下载失败";
-            try {
-                for (int i = 0; i < urls.length(); i++) {
+            for (int i = 0; i < urls.length(); i++) {
+                try {
                     String url = urls.getString(i);
-                    try {
-                        File apk = download(url, sha256, expectedSize);
-                        install(apk);
-                        runOnUi(() -> call.resolve());
-                        return;
-                    } catch (InstallBlockedException e) {
-                        runOnUi(() -> call.reject("INSTALL_BLOCKED::" + e.getMessage()));
-                        return;
-                    } catch (Exception e) {
-                        lastError = e.getMessage() == null ? e.toString() : e.getMessage();
-                    }
+                    apk = download(url, sha256, expectedSize);
+                    break;
+                } catch (Exception e) {
+                    lastError = e.getMessage() == null ? e.toString() : e.getMessage();
                 }
+            }
+            if (apk == null) {
                 String err = lastError;
                 runOnUi(() -> call.reject(err));
+                return;
+            }
+            try {
+                install(apk);
+                runOnUi(() -> call.resolve());
+            } catch (InstallBlockedException e) {
+                runOnUi(() -> call.reject("INSTALL_BLOCKED::" + e.getMessage()));
             } catch (Exception e) {
-                runOnUi(() -> call.reject(e.getMessage() == null ? e.toString() : e.getMessage()));
+                String msg = e.getMessage() == null ? e.toString() : e.getMessage();
+                runOnUi(() -> call.reject("安装失败：" + msg));
             }
         });
     }
@@ -112,22 +118,51 @@ public class AppUpdatePlugin extends Plugin {
     /** 查询是否已获得「安装未知应用」授权（前端回到前台时用它决定是否自动续装） */
     @PluginMethod
     public void canInstall(PluginCall call) {
-        boolean allowed = Build.VERSION.SDK_INT < 26 || getContext().getPackageManager().canRequestPackageInstalls();
         JSObject ret = new JSObject();
-        ret.put("allowed", allowed);
+        ret.put("allowed", canInstallPackages());
         call.resolve(ret);
     }
 
+    /** 打开「允许安装未知应用」授权页：按 ROM 逐级兜底，返回实际打开的页面类型 */
     @PluginMethod
     public void openUnknownSources(PluginCall call) {
         runOnUi(() -> {
-            if (Build.VERSION.SDK_INT >= 26) {
-                Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:" + getContext().getPackageName()));
-                getContext().startActivity(intent);
-            }
-            call.resolve();
+            JSObject ret = new JSObject();
+            ret.put("opened", openInstallPermissionSettings());
+            call.resolve(ret);
         });
+    }
+
+    private boolean canInstallPackages() {
+        return Build.VERSION.SDK_INT < 26 || getContext().getPackageManager().canRequestPackageInstalls();
+    }
+
+    /**
+     * 打开安装未知应用授权页：本应用专属开关页 → 未知来源列表 → 应用详情页 → 安全设置 → 设置首页。
+     * 部分定制 ROM 没有其中某一页，startActivity 会抛异常，逐个尝试直到成功。
+     * @return 实际打开的页面：app / list / detail / security / settings / none
+     */
+    private String openInstallPermissionSettings() {
+        Context ctx = getContext();
+        String pkg = ctx.getPackageName();
+        if (Build.VERSION.SDK_INT >= 26) {
+            if (tryStart(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + pkg)))) return "app";
+            if (tryStart(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES))) return "list";
+        }
+        if (tryStart(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + pkg)))) return "detail";
+        if (tryStart(new Intent(Settings.ACTION_SECURITY_SETTINGS))) return "security";
+        if (tryStart(new Intent(Settings.ACTION_SETTINGS))) return "settings";
+        return "none";
+    }
+
+    private boolean tryStart(Intent intent) {
+        try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private File download(String url, String sha256, long expectedSize) throws Exception {
@@ -175,21 +210,21 @@ public class AppUpdatePlugin extends Plugin {
         return tmp;
     }
 
+    /**
+     * 调起系统安装器。未获「安装未知应用」授权时只抛 InstallBlockedException，
+     * 不在这里直接跳设置页——由前端先弹应用内说明弹窗，再调 openUnknownSources() 打开授权页。
+     * 安装包仍留在缓存，授权后可用 installCached() 续装。
+     */
     private void install(File apk) throws Exception {
         Context ctx = getContext();
-        if (Build.VERSION.SDK_INT >= 26 && !ctx.getPackageManager().canRequestPackageInstalls()) {
-            Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:" + ctx.getPackageName()));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            ctx.startActivity(intent);
-            throw new InstallBlockedException("系统未允许本应用安装应用：已打开授权设置页，请开启「允许安装未知应用」后返回，点击「继续安装」");
+        if (!canInstallPackages()) {
+            throw new InstallBlockedException("系统未允许本应用安装应用（需要在系统设置中开启「允许安装未知应用」）");
         }
         Uri uri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", apk);
         Intent intent = new Intent(Intent.ACTION_VIEW);
         intent.setDataAndType(uri, "application/vnd.android.package-archive");
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        ctx.startActivity(intent);
+        if (!tryStart(intent)) throw new Exception("无法调起系统安装器：没有可用的安装程序");
     }
 
     private void runOnUi(Runnable r) {

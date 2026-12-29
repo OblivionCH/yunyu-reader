@@ -399,8 +399,8 @@ async function boot() {
     },
     publish: (books) => publishBooks(books),
   };
-  // 更新模块等通用脚本通过 window.U.toast 弹提示
-  window.U = { toast };
+  // 更新模块等通用脚本通过 window.U.toast / confirm 弹提示与确认框
+  window.U = { toast, confirm: confirmDialog, info: infoDialog };
   // 应用内更新（APK 接入 updater.js 后挂在 window.Updater；H5 下也加载，用于检查 APK 版本）
   try {
     if (window.Updater && typeof window.Updater.init === 'function') window.Updater.init();

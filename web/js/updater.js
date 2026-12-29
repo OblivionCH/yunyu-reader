@@ -1,8 +1,9 @@
 /* 应用内检查更新 — 通用模块（来自云屿签到 2.0.1 已验证实现）
  * - 清单来源：自定义清单 > 各镜像的 releases/latest/download/version.json > raw 兜底
  * - 下载：原生多镜像自动切换 + SHA-256 校验 + 进度 + 未授权安装后续装；Web 端校验后保存 APK
+ * - 安装权限引导：被系统拦截时先弹应用内说明（window.U.confirm），再去系统设置授权页（原生按 ROM 逐级兜底），返回自动续装
  * - 依赖：web/updater.config.js（window.UPDATER_CONFIG）、原生插件 AppUpdate（可选，缺失则走 Web 下载）
- * - 可选依赖：window.U（含 toast）用于提示；界面容器 #update-banner（顶部横幅）与 #updater-body（设置面板）
+ * - 可选依赖：window.U（含 toast / confirm）用于提示与确认；界面容器 #update-banner（顶部横幅）与 #updater-body（设置面板）
  */
 (function (global) {
   const CFG = global.UPDATER_CONFIG || { appVersion: '1.0.0', githubRepo: '', mirrors: [], checkOnStart: false };
@@ -23,6 +24,7 @@
   let progressBound = false;
   let resumeBound = false;
   let checking = null;
+  let guideShown = false;
   const failures = new Map();
 
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, ch =>
@@ -40,6 +42,55 @@
       (global.CapacitorPlugins && global.CapacitorPlugins.AppUpdate) || null;
   }
   const repo = () => store.get(LS_REPO, CFG.githubRepo || '');
+
+  /* 安装前说明弹窗：先讲清为什么要开权限、下一步去哪，用户点「去开启」才跳系统设置页 */
+  async function askInstallGuide() {
+    const title = '需要允许安装未知应用';
+    const message = '更新需要安装本应用的新版本。下一步会打开系统设置，请开启「允许安装未知应用」并返回，返回后会自动继续安装（安装包已下载并校验通过，无需重新下载）。';
+    try {
+      if (global.U && typeof global.U.confirm === 'function') {
+        return await global.U.confirm({ title, message, confirmText: '去开启', cancelText: '稍后', iconName: 'info' });
+      }
+    } catch (_) { /* ignore */ }
+    return true;
+  }
+  async function openInstallSettings() {
+    const np = native();
+    if (!np || typeof np.openUnknownSources !== 'function') return '';
+    try {
+      const r = await np.openUnknownSources();
+      return (r && r.opened) || 'app';
+    } catch (_) { return ''; }
+  }
+  function blockedHint(opened) {
+    switch (opened) {
+      case 'app': return '已打开系统设置：请开启「允许安装未知应用」，返回后会自动继续安装';
+      case 'list': return '已打开「安装未知应用」列表：请找到「云屿读书」并允许，返回后会自动继续安装';
+      case 'detail': return '已打开应用信息页：请找到「安装未知应用」并允许，返回后会自动继续安装';
+      case 'security': return '已打开安全设置：请进入「安装未知应用 / 特殊权限」允许「云屿读书」，返回后会自动继续安装';
+      case 'settings': return '已打开系统设置：请到应用权限里允许「云屿读书」安装未知应用，返回后会自动继续安装';
+      default: return '请到系统设置 → 应用 → 特殊权限 → 安装未知应用里允许「云屿读书」，返回后会自动继续安装';
+    }
+  }
+  /* 系统拦截安装：安装包留在缓存（ready-install），先说明原因再打开授权页；
+   * 授权返回后由 resume 监听（canInstall → installCached）自动续装。 */
+  async function handleBlocked({ auto = false } = {}) {
+    status = { state: 'ready-install', mirror: '', percent: 100,
+      message: '安装包已下载并校验通过，但系统未允许本应用安装应用。点「继续安装」按提示开启授权' };
+    render();
+    if (auto && guideShown) return;
+    guideShown = true;
+    const go = await askInstallGuide();
+    if (!go) {
+      status = { state: 'ready-install', mirror: '', percent: 100,
+        message: '尚未允许安装未知应用：点「继续安装」会重新打开说明并前往系统设置' };
+      render();
+      return;
+    }
+    const opened = await openInstallSettings();
+    status = { state: 'ready-install', mirror: '', percent: 100, message: blockedHint(opened) };
+    render();
+  }
   const rawManifest = () => `https://raw.githubusercontent.com/${repo()}/main/releases/version.json`;
   const configured = () => !!repo();
   const autoEnabled = () => store.get(LS_AUTO, '1') !== '0';
@@ -196,7 +247,8 @@
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
 
-  async function installCached() {
+  async function installCached(opts) {
+    const auto = !!(opts && opts.auto);
     const np = native();
     if (!np || typeof np.installCached !== 'function') return global.U && global.U.toast('当前环境不支持');
     if (status.state === 'downloading') return;
@@ -204,14 +256,17 @@
     render();
     try {
       await np.installCached();
-      status = { state: 'done', mirror: '', percent: 100, message: '已调起系统安装' };
+      status = { state: 'done', mirror: '', percent: 100, message: '已调起系统安装（若提示「未知来源 / Play Protect 可能有害」，选择「仍要安装」）' };
+      render();
     } catch (e) {
       const msg = String((e && e.message) || e);
-      status = msg.includes('INSTALL_BLOCKED::')
-        ? { state: 'ready-install', mirror: '', percent: 100, message: '仍未授权：请在系统设置中开启「允许安装未知应用」后，再点「继续安装」' }
-        : { state: 'error', mirror: '', percent: 0, message: '安装失败：' + msg };
+      if (msg.includes('INSTALL_BLOCKED::')) {
+        await handleBlocked({ auto });
+      } else {
+        status = { state: 'error', mirror: '', percent: 0, message: '安装失败：' + msg };
+        render();
+      }
     }
-    render();
   }
 
   async function download(auto) {
@@ -232,15 +287,16 @@
           urls: mirrors.map(m => m.url), sha256: current.apk.sha256,
           size: current.apk.size || 0, fileName: current.apk.name, version: current.version
         });
-        status = { state: 'done', mirror: '', percent: 100, message: '下载校验通过，已调起系统安装' };
+        status = { state: 'done', mirror: '', percent: 100, message: '下载校验通过，已调起系统安装（若提示「未知来源 / Play Protect 可能有害」，选择「仍要安装」）' };
         render();
       } catch (e) {
         const msg = String((e && e.message) || e);
-        status = msg.includes('INSTALL_BLOCKED::')
-          ? { state: 'ready-install', mirror: '', percent: 100,
-              message: '安装包已下载并校验通过，但系统未允许本应用安装应用。请在弹出的设置页开启「允许安装未知应用」后返回，点击「继续安装」' }
-          : { state: 'error', mirror: '', percent: 0, message: '升级失败：' + msg };
-        render();
+        if (msg.includes('INSTALL_BLOCKED::')) {
+          await handleBlocked({ auto });
+        } else {
+          status = { state: 'error', mirror: '', percent: 0, message: '升级失败：' + msg };
+          render();
+        }
       }
       return;
     }
@@ -390,7 +446,7 @@
           if (!p || typeof p.canInstall !== 'function') return;
           try {
             const r = await p.canInstall();
-            if (r && r.allowed && status.state === 'ready-install') installCached();
+            if (r && r.allowed && status.state === 'ready-install') installCached({ auto: true });
           } catch (_) {}
         };
         document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') onResume(); });
