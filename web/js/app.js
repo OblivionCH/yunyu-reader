@@ -25,7 +25,7 @@ import { loadMessages, sendShare, visibleMessages, unreadCount, markRead, resolv
 import { actionSheet, confirmDialog, promptDialog, infoDialog, chooseFolderDialog, loadingOverlay, toast, openSheet, hasOpenSheet, closeTopSheet } from './ui.js';
 import { openBook, closeReader, isReaderOpen } from './reader.js';
 
-const APP_VERSION = '1.0.2';
+const APP_VERSION = '1.0.3';
 const REPO_URL = 'https://github.com/OblivionCH/yunyu-reader';
 const IS_NATIVE = isNativeShell(); // Capacitor 原生壳（APK）为 true；H5 / 预览 / E2E 为 false
 
@@ -177,6 +177,8 @@ function injectIcons() {
   els.brandIcon.innerHTML = brandMark(34);
   const sb = document.getElementById('settings-brand-icon');
   if (sb) sb.innerHTML = brandMark(30);
+  const sh = document.getElementById('settings-head-icon');
+  if (sh) sh.innerHTML = brandMark(38);
   if (els.sideBrandIcon) els.sideBrandIcon.innerHTML = brandMark(34);
   els.btnRefresh.innerHTML = icon('refresh', 20);
   if (els.btnMsgs) els.btnMsgs.innerHTML = icon('mail', 20) + '<span class="dot-badge" id="msg-dot" hidden></span>';
@@ -522,6 +524,26 @@ function maybeOnboard() {
   }, 380);
 }
 
+/** 已注册用户名单（放在「修改用户名」弹窗里，不再常驻设置页） */
+function fillUserList(el) {
+  if (!el) return;
+  el.innerHTML = '';
+  const users = Object.entries((state.registry && state.registry.users) || {})
+    .sort((a, b) => (Number(a[1].createdAt) || 0) - (Number(b[1].createdAt) || 0));
+  el.hidden = !users.length;
+  if (!users.length) return;
+  el.appendChild(h('div', { class: 'rset-label', text: `已注册用户（${users.length}）` }));
+  users.forEach(([name, info]) => {
+    const joined = Number(info.createdAt) ? new Date(info.createdAt) : null;
+    el.appendChild(h('div', { class: `user-row ${sameUser(name, state.user) ? 'me' : ''}` },
+      h('span', { class: 'user-av', text: name.slice(0, 1).toUpperCase() }),
+      h('span', { class: 'user-name', text: name }),
+      sameUser(name, state.user) ? h('span', { class: 'user-tag', text: '我' }) : null,
+      h('span', { class: 'user-date', text: joined ? `加入于 ${joined.getFullYear()}-${String(joined.getMonth() + 1).padStart(2, '0')}-${String(joined.getDate()).padStart(2, '0')}` : '' }),
+    ));
+  });
+}
+
 /** 用户名设置 / 修改弹窗（首次引导也用它）。resolve(true) 表示已保存 */
 function openUserDialog({ firstRun = false } = {}) {
   return new Promise((resolve) => {
@@ -602,10 +624,13 @@ function openUserDialog({ firstRun = false } = {}) {
       if (firstRun) { try { sessionStorage.setItem('yy_onboard_skipped', '1'); } catch { /* ignore */ } }
       finish(false);
     });
+    const userListEl = h('div', { class: 'user-list', id: 'user-list-dialog' });
+    fillUserList(userListEl);
     const body = h('div', { class: 'ui-dialog user-dialog' },
       h('div', { class: 'ui-dialog-msg', text: firstRun
         ? '先取个名字吧：它会用来保存你上传的书、同步阅读进度，也是分享时的署名。以后可在「设置 → 用户」里修改。'
         : '修改用户名会同时迁移你的个人上传区和同步进度；其他设备也需要改成新名字。' }),
+      userListEl,
       h('label', { class: 'ui-label', text: '用户名' }), input,
       h('div', { class: 'ui-hint', text: '2–24 个字符，可用中英文、数字、_ 和 -，不能以 _ 开头；不能和已有用户重名。' }),
       err,
@@ -617,28 +642,15 @@ function openUserDialog({ firstRun = false } = {}) {
 }
 
 function renderUserUi() {
-  if (!setUi.userNowEl) return;
   const u = state.user;
-  setUi.userNowEl.textContent = u
-    ? `当前用户：${u} · 个人上传区 books/${personalDir(u)}/`
-    : '还没有设置用户名';
-  if (setUi.userBtn) setUi.userBtn.querySelector('span').textContent = u ? '修改用户名' : '设置用户名';
-  if (setUi.userListEl) {
-    setUi.userListEl.innerHTML = '';
-    const users = Object.entries((state.registry && state.registry.users) || {})
-      .sort((a, b) => (Number(a[1].createdAt) || 0) - (Number(b[1].createdAt) || 0));
-    if (!users.length) return;
-    setUi.userListEl.appendChild(h('div', { class: 'rset-label', text: `已注册用户（${users.length}）` }));
-    users.forEach(([name, info]) => {
-      const joined = Number(info.createdAt) ? new Date(info.createdAt) : null;
-      setUi.userListEl.appendChild(h('div', { class: `user-row ${sameUser(name, u) ? 'me' : ''}` },
-        h('span', { class: 'user-av', text: name.slice(0, 1).toUpperCase() }),
-        h('span', { class: 'user-name', text: name }),
-        sameUser(name, u) ? h('span', { class: 'user-tag', text: '我' }) : null,
-        h('span', { class: 'user-date', text: joined ? `加入于 ${joined.getFullYear()}-${String(joined.getMonth() + 1).padStart(2, '0')}-${String(joined.getDate()).padStart(2, '0')}` : '' }),
-      ));
-    });
-  }
+  if (setUi.userNameEl) setUi.userNameEl.textContent = u || '未设置用户名';
+  if (setUi.userNowEl) setUi.userNowEl.textContent = u
+    ? `个人上传区 books/${personalDir(u)}/`
+    : '设置后上传的书进个人上传区，也能同步进度与分享';
+  if (setUi.userAvaEl) setUi.userAvaEl.textContent = u ? u.slice(0, 1).toUpperCase() : '读';
+  if (setUi.userBtn) setUi.userBtn.textContent = u ? '修改' : '设置';
+  const dlgList = document.getElementById('user-list-dialog');
+  if (dlgList) fillUserList(dlgList);
 }
 
 // ---------- 分享消息 ----------
@@ -893,7 +905,7 @@ function renderAll() {
 }
 
 function brandSubText() {
-  if (state.tab === 'settings') return '书库连接 · 账号同步 · 阅读与存储';
+  if (state.tab === 'settings') return '书库 · 阅读 · 数据 · 关于';
   const total = visibleBooks().length;
   if (!total) return '我的随身书架';
   const gh = state.gh.filter((b) => !b.personal && !state.hidden.has(b.key)).length;
@@ -2227,7 +2239,32 @@ function buildSettings() {
   const builtin = hasBuiltinToken();
   let prefs = getPrefs();
 
-  // ======== 1) 书库连接 ========
+  const linkBtn = (text, onclick, { id, title, cls = '' } = {}) => h('button', {
+    class: `link ${cls}`.trim(), type: 'button', id, title, text,
+    onclick: (e) => { e.preventDefault(); onclick(e); },
+  });
+  const switchEl = (id, on, label, onToggle) => {
+    const b = h('button', {
+      class: `sw${on ? ' on' : ''}`, type: 'button', role: 'switch', id,
+      'aria-checked': on ? 'true' : 'false', 'aria-label': label, title: label,
+      onclick: () => {
+        const next = !b.classList.contains('on');
+        b.classList.toggle('on', next);
+        b.setAttribute('aria-checked', next ? 'true' : 'false');
+        onToggle(next);
+      },
+    });
+    return b;
+  };
+  const srow = (title, sub, right) => h('div', { class: 'srow' },
+    h('div', { class: 'srow-main' },
+      h('div', { class: 'srow-t', text: title }),
+      sub ? (typeof sub === 'string' ? h('div', { class: 'srow-s', text: sub }) : sub) : null,
+    ),
+    right ? h('div', { class: 'srow-r' }, right) : null,
+  );
+
+  // ======== 1) 书库与账号 ========
   const ownerIn = inputEl('text', cfg.owner, '例如 OblivionCH');
   const repoIn = inputEl('text', cfg.repo, '例如 yunyu-reader');
   const branchIn = inputEl('text', cfg.branch, 'main');
@@ -2241,9 +2278,8 @@ function buildSettings() {
     eyeBtn.innerHTML = icon(show ? 'eye-off' : 'eye', 18);
   });
   const statusEl = h('div', { class: 'set-status', id: 'set-status' });
-  const metaEl = h('div', { class: 'set-meta', id: 'set-sync-meta' });
-  const saveBtn = h('button', { class: 'btn primary', type: 'button', html: icon('check', 17) + '<span>保存并测试连接</span>' });
-  const openBtn = h('button', { class: 'btn soft', type: 'button', html: icon('link', 16) + '<span>在 GitHub 打开书库</span>' });
+  const testBtn = h('button', { class: 'mini', type: 'button', id: 'set-test-btn', html: icon('refresh', 13) + '<span>测试连接</span>' });
+  const openBtn = h('button', { class: 'mini', type: 'button', id: 'set-open-lib', html: icon('link', 13) + '<span>打开书库</span>' });
   openBtn.addEventListener('click', () => {
     const c = normalizeGH({ owner: ownerIn.value, repo: repoIn.value, branch: branchIn.value, dir: dirIn.value });
     if (!c.owner || !c.repo) { toast('请先填写仓库所有者与仓库名'); return; }
@@ -2264,7 +2300,7 @@ function buildSettings() {
     ownerIn.value = next.owner; repoIn.value = next.repo; branchIn.value = next.branch; dirIn.value = next.dir; tokenIn.value = next.token;
     settingsStatus = { kind: 'info', text: '正在测试连接…' };
     renderSettingsStatus();
-    saveBtn.disabled = true;
+    testBtn.disabled = true;
     try {
       const info = await GH.getRepoInfo(next);
       const { items } = await GH.listShelf(next);
@@ -2285,27 +2321,17 @@ function buildSettings() {
       state.ghStatus = 'error'; state.ghError = settingsStatus.text;
       renderBanner(); renderRefreshBtn();
     } finally {
-      saveBtn.disabled = false;
+      testBtn.disabled = false;
       renderSettingsStatus();
       updateSettingsLive();
-      if (libSubEl) libSubEl.textContent = libSubText();
-      if (libNameEl) libNameEl.textContent = libNameText();
     }
   }
-  saveBtn.addEventListener('click', saveAndTest);
+  testBtn.addEventListener('click', saveAndTest);
   tokenIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') saveAndTest(); });
 
-  // 内置默认 Token 时：默认只显示一行连接状态，仓库地址 / Token 等收进「高级设置」
-  const libNameText = () => `${getGH().owner}/${getGH().repo}`;
-  const libSubText = () => {
-    const c = getGH();
-    return `${c.branch} 分支 · ${c.dir}/ · ${hasCustomToken() ? '使用自定义 Token' : '使用内置默认 Token'}`;
-  };
-  const libNameEl = builtin ? h('div', { class: 'lib-name', text: libNameText() }) : null;
-  const libSubEl = builtin ? h('div', { class: 'lib-sub', text: libSubText() }) : null;
-  const libSummary = builtin
-    ? h('div', { class: 'lib-summary', id: 'set-lib-summary' }, h('span', { class: 'lib-dot' }), h('div', { class: 'lib-info' }, libNameEl, libSubEl))
-    : null;
+  // 书库摘要：始终显示；仓库地址 / Token 等低频项在内置默认 Token 时默认收进「高级设置」
+  const libNameEl = h('div', { class: 'lib-name', id: 'set-lib-name' });
+  const libSubEl = h('div', { class: 'lib-sub', id: 'set-lib-sub' });
   const advWrap = h('div', { class: 'set-adv', id: 'set-adv' },
     h('div', { class: 'set-grid' },
       field('仓库所有者', ownerIn), field('仓库名', repoIn),
@@ -2320,113 +2346,60 @@ function buildSettings() {
   );
   let advOpen = !builtin;
   const advToggle = builtin
-    ? h('button', { class: 'set-more', id: 'set-adv-toggle', type: 'button', 'aria-expanded': 'false', text: '高级设置' })
+    ? h('button', { class: 'foldlink push', id: 'set-adv-toggle', type: 'button', 'aria-expanded': 'false' }, '高级设置', h('i', { class: 'chev' }))
     : null;
   function setAdv(open) {
     advOpen = open;
     advWrap.hidden = !open;
-    if (advToggle) {
-      advToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-      advToggle.textContent = open ? '收起高级设置' : '高级设置';
-    }
-    saveBtn.querySelector('span').textContent = open ? '保存并测试连接' : '测试连接';
+    if (advToggle) advToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    testBtn.querySelector('span').textContent = open ? '保存并测试连接' : '测试连接';
   }
   if (advToggle) advToggle.addEventListener('click', () => setAdv(!advOpen));
   setAdv(advOpen);
 
-  page.appendChild(h('section', { class: 'card set-card' },
-    h('div', { class: 'ctitle' }, '书库连接', h('small', { text: '书库在 GitHub · 书本不进安装包' })),
-    libSummary,
-    h('p', { class: 'set-desc', text: '把书放进仓库的书库目录，就会出现在书架；子目录就是书架里的目录。' }),
-    advWrap,
-    h('div', { class: 'set-actions' }, saveBtn, openBtn),
-    advToggle,
-    statusEl, metaEl,
-  ));
-
-  // ======== 2) 账号与同步（用户名 + 阅读进度/书签云同步） ========
-  const userNowEl = h('div', { class: 'set-meta', id: 'set-user-now' });
-  const userBtn = h('button', { class: 'btn primary', type: 'button', id: 'set-user-btn', html: icon('user', 17) + '<span>设置用户名</span>' });
+  // 账号：头像 + 名字 + 个人上传区 + 修改（已注册用户名单收进「修改用户名」弹窗）
+  const userAvaEl = h('span', { class: 'ava', id: 'set-user-ava' });
+  const userNameEl = h('div', { class: 'acct-name', id: 'set-user-name' });
+  const userNowEl = h('div', { class: 'acct-sub', id: 'set-user-now' });
+  const userBtn = h('button', { class: 'link', type: 'button', id: 'set-user-btn', text: '修改' });
   userBtn.addEventListener('click', () => openUserDialog({ firstRun: false }));
-  const userListEl = h('div', { class: 'user-list', id: 'set-user-list' });
+  const acctRow = h('div', { class: 'acct' }, userAvaEl, h('div', { class: 'acct-info' }, userNameEl, userNowEl), userBtn);
 
+  // 云同步：开关 + 立即同步（同步空间跟随用户名，不再单独设置）
   let syncCfg = getSyncCfg();
-  const curUser = getUser();
-  const syncRow = h('div', { class: 'rset-chips', id: 'set-sync-enabled' });
-  const syncBtns = [['on', '开启'], ['off', '关闭']].map(([v, label]) => {
-    const b = h('button', {
-      class: `chip ${((v === 'on') === !!syncCfg.enabled) ? 'active' : ''}`, type: 'button', text: label, dataset: { v },
-      onclick: () => {
-        syncCfg = setSyncCfg({ enabled: v === 'on' });
-        syncBtns.forEach(([vv, bb]) => bb.classList.toggle('active', (vv === 'on') === !!syncCfg.enabled));
-        if (syncCfg.enabled && getGH().token) syncNow().catch(() => {});
-        updateSyncUi();
-      },
-    });
-    syncRow.appendChild(b);
-    return [v, b];
-  });
-  const spaceIn = inputEl('text', syncCfg.space, 'default');
-  spaceIn.id = 'set-sync-space';
-  spaceIn.maxLength = 24;
-  if (curUser) { spaceIn.disabled = true; spaceIn.title = '同步空间跟随用户名'; }
-  const syncPathEl = h('div', { class: 'set-meta mono', id: 'set-sync-path' });
-  const syncStatusEl = h('div', { class: 'set-meta', id: 'set-sync-status' });
-  const syncSaveBtn = h('button', { class: 'btn primary', type: 'button', id: 'set-sync-save', html: icon('check', 17) + '<span>保存并立即同步</span>' });
-  function syncPathText() {
-    const sp = getUser() || ((spaceIn.value || '').trim());
-    return `同步文件：${statePath(isValidSpace(sp) ? sp : 'default')}`;
-  }
-  syncPathEl.textContent = syncPathText();
-  spaceIn.addEventListener('input', () => { syncPathEl.textContent = syncPathText(); });
-  syncSaveBtn.addEventListener('click', async () => {
-    const cur = getUser();
-    const sp = cur || ((spaceIn.value || '').trim() || 'default');
-    if (!cur && !isValidSpace(sp)) { toast('同步空间名只能包含中英文、数字、_ 和 -，最多 24 个字符', { type: 'error', duration: 3800 }); return; }
-    syncCfg = setSyncCfg({ space: sp, enabled: true });
-    spaceIn.value = cur || sp;
-    syncBtns.forEach(([v, b]) => b.classList.toggle('active', v === 'on'));
-    syncPathEl.textContent = syncPathText();
+  const syncStatusEl = h('div', { class: 'srow-s', id: 'set-sync-status' });
+  const syncNowBtn = linkBtn('立即同步', async () => {
+    if (!getSyncCfg().enabled) { syncCfg = setSyncCfg({ enabled: true }); updateSyncUi(); }
     const st = await syncNow();
+    const sp = getSyncCfg().space;
     if (st && st.ok) toast(st.changed ? `已同步到 ${statePath(sp)}` : '已是最新，无需提交');
     else if (st && st.message) toast(`未同步：${st.message}`, { type: 'info', duration: 3800 });
+  }, { id: 'set-sync-now', title: '立即同步阅读进度与书签' });
+  const syncSw = switchEl('set-sync-enabled', !!syncCfg.enabled, '云同步', (on) => {
+    syncCfg = setSyncCfg({ enabled: on });
+    if (on && getGH().token) syncNow().catch(() => {});
+    updateSyncUi();
   });
 
   // 导入后自动同步到我的上传区（默认关闭）
-  const autoSyncRow = h('div', { class: 'rset-chips', id: 'set-autosync' });
-  const autoSyncBtns = [['on', '自动同步'], ['off', '不自动同步']].map(([v, label]) => {
-    const b = h('button', {
-      class: `chip ${((v === 'on') === !!prefs.autoSyncLocal) ? 'active' : ''}`, type: 'button', text: label, dataset: { v },
-      onclick: () => {
-        prefs = setPrefs({ autoSyncLocal: v === 'on' });
-        autoSyncBtns.forEach(([vv, bb]) => bb.classList.toggle('active', (vv === 'on') === !!prefs.autoSyncLocal));
-      },
-    });
-    autoSyncRow.appendChild(b);
-    return [v, b];
+  const autoSyncSw = switchEl('set-autosync', !!prefs.autoSyncLocal, '导入后自动同步', (on) => {
+    prefs = setPrefs({ autoSyncLocal: on });
   });
 
-  page.appendChild(h('section', { class: 'card set-card' },
-    h('div', { class: 'ctitle' }, '账号与同步', h('small', { text: '个人上传区 · 阅读进度 · 书签' })),
-    userNowEl,
-    h('div', { class: 'set-actions' }, userBtn),
-    h('p', { class: 'set-hint', text: '名字用于我的上传区、进度同步和分享署名。改名会一并迁移；其他设备也需要改成新名字。' }),
-    userListEl,
+  const libCard = h('section', { class: 'card set-card', id: 'set-card-lib' },
+    h('div', { class: 'ctitle' }, '书库与账号'),
+    h('div', { class: 'lib-summary', id: 'set-lib-summary' }, h('span', { class: 'lib-dot' }), h('div', { class: 'lib-info' }, libNameEl, libSubEl)),
+    h('div', { class: 'actrow' }, testBtn, openBtn, advToggle),
+    advWrap,
+    statusEl,
     h('div', { class: 'set-sub' }),
-    h('div', { class: 'set-subtitle', text: '阅读进度与书签' }),
-    h('div', { class: 'set-inline' }, h('span', { class: 'rset-label inline', text: '云同步' }), syncRow),
-    field('同步空间', spaceIn),
-    h('p', { class: 'set-hint', text: curUser ? '同步空间跟随用户名。' : '同一个空间名共用一份进度；多人共用一个书库时，各用各的空间名，互不覆盖。' }),
-    syncPathEl,
-    h('div', { class: 'set-actions' }, syncSaveBtn),
-    syncStatusEl,
-    h('div', { class: 'set-sub' }),
-    h('div', { class: 'set-subtitle', text: '本机文件同步' }),
-    h('p', { class: 'set-desc slim', text: '默认关闭。开启后导入本机文件会自动上传到 books/_users/<用户名>/ 并合并本机记录（不留两份、多端可见）；同名不同内容自动改名，同内容跳过。仓库可被有权限的人读取，请勿同步敏感文件；单文件上限 95 MB。' }),
-    h('div', { class: 'set-inline' }, h('span', { class: 'rset-label inline', text: '导入后自动同步' }), autoSyncRow),
-  ));
+    acctRow,
+    srow('云同步', syncStatusEl, [syncNowBtn, syncSw]),
+    srow('导入后自动同步', '本机书自动传到个人区并合并；同名自动改名', autoSyncSw),
+    h('p', { class: 'foot-hint', text: '同步的文件会进入仓库，请勿同步敏感内容；单文件上限 95 MB。' }),
+  );
 
-  // ======== 3) 阅读与缓存（默认阅读偏好 + 离线缓存；H5 另有界面版式） ========
+  // ======== 2) 阅读（默认阅读偏好；H5 另有界面版式） ========
   const themeRow = h('div', { class: 'rset-themes settings-themes' });
   const themeBtns = THEMES.map((t) => {
     const b = h('button', { class: 'rset-theme', type: 'button', onclick: () => { prefs = setPrefs({ theme: t.id }); syncPrefsUi(); } },
@@ -2437,13 +2410,13 @@ function buildSettings() {
     return [t.id, b];
   });
   const fsVal = h('span', { class: 'rset-val', text: String(prefs.fontSize) });
-  const fsMinus = h('button', { class: 'rset-step', type: 'button', text: 'A-' });
-  const fsPlus = h('button', { class: 'rset-step', type: 'button', text: 'A+' });
+  const fsMinus = h('button', { class: 'rset-step', type: 'button', text: 'A-', 'aria-label': '减小字号' });
+  const fsPlus = h('button', { class: 'rset-step', type: 'button', text: 'A+', 'aria-label': '增大字号' });
   fsMinus.addEventListener('click', () => { prefs = setPrefs({ fontSize: clamp(prefs.fontSize - 1, 14, 32) }); syncPrefsUi(); });
   fsPlus.addEventListener('click', () => { prefs = setPrefs({ fontSize: clamp(prefs.fontSize + 1, 14, 32) }); syncPrefsUi(); });
-  const flowRow = h('div', { class: 'rset-chips' });
+  const flowRow = h('div', { class: 'seg', id: 'set-flow-chips' });
   const flowBtns = [['paginated', '翻页'], ['scrolled', '滚动']].map(([v, label]) => {
-    const b = h('button', { class: 'chip', type: 'button', text: label, dataset: { v }, onclick: () => { prefs = setPrefs({ flow: v }); syncPrefsUi(); } });
+    const b = h('button', { class: 'seg-btn', type: 'button', text: label, dataset: { v }, onclick: () => { prefs = setPrefs({ flow: v }); syncPrefsUi(); } });
     flowRow.appendChild(b);
     return [v, b];
   });
@@ -2454,121 +2427,117 @@ function buildSettings() {
   }
   syncPrefsUi();
 
-  const cacheRow = h('div', { class: 'rset-chips', id: 'set-cache-auto' });
-  const cacheBtns = [['on', '自动缓存'], ['off', '不自动缓存']].map(([v, label]) => {
-    const b = h('button', {
-      class: `chip ${((v === 'on') === (prefs.autoCache !== false)) ? 'active' : ''}`, type: 'button', text: label, dataset: { v },
-      onclick: () => {
-        prefs = setPrefs({ autoCache: v === 'on' });
-        cacheBtns.forEach(([vv, bb]) => bb.classList.toggle('active', (vv === 'on') === (prefs.autoCache !== false)));
-      },
+  const readCard = h('section', { class: 'card set-card', id: 'set-card-read' },
+    h('div', { class: 'ctitle' }, '阅读'),
+    themeRow,
+    srow('字号', null, h('div', { class: 'stepper' }, fsMinus, fsVal, fsPlus)),
+    srow('翻页方式', null, flowRow),
+  );
+  // 界面版式只在 H5 浏览器里有意义：APK 恒为手机版式（且不存在桌面侧栏）
+  let layoutBtns = null;
+  let layoutNow = null;
+  if (!IS_NATIVE) {
+    const layoutRow = h('div', { class: 'seg', id: 'set-layout-chips' });
+    layoutBtns = LAYOUTS.map((l) => {
+      const b = h('button', { class: 'seg-btn', type: 'button', text: l.name, dataset: { v: l.id }, title: l.hint, onclick: () => setLayoutPref(l.id) });
+      layoutRow.appendChild(b);
+      return [l.id, b];
     });
-    cacheRow.appendChild(b);
-    return [v, b];
-  });
-  const cacheStatEl = h('div', { class: 'set-meta', id: 'set-cache-stats' });
-  const cacheClearBtn = h('button', { class: 'btn soft', type: 'button', id: 'set-cache-clear', html: icon('trash', 16) + '<span>清除全部离线缓存</span>' });
-  cacheClearBtn.addEventListener('click', async () => {
+    layoutNow = h('div', { class: 'srow-s', id: 'set-layout-now' });
+    readCard.appendChild(h('div', { class: 'srow' },
+      h('div', { class: 'srow-main' }, h('div', { class: 'srow-t' }, '界面版式', h('span', { class: 'tag-h5', text: '仅 H5' })), layoutNow),
+      h('div', { class: 'srow-r' }, layoutRow),
+    ));
+  }
+
+  // ======== 3) 存储与记录 ========
+  const cacheStatEl = h('div', { class: 'srow-s', id: 'set-cache-stats' });
+  const cacheClearBtn = linkBtn('清除', async () => {
     const ok = await confirmDialog({
       title: '清除全部离线缓存？',
       message: '只删除本机缓存的副本，GitHub 书库与本机书架不受影响；之后打开需要联网重新读取。',
       confirmText: '清除', cancelText: '保留', danger: true, iconName: 'trash',
     });
     if (!ok) return;
-    try { await cacheClear(); await refreshCacheKeys(); toast('已清除全部离线缓存'); }
+    try { await cacheClear(); await refreshCacheKeys(); updateSettingsLive(); toast('已清除全部离线缓存'); }
     catch (e) { toast(`清除失败：${(e && e.message) || e}`, { type: 'error', duration: 3600 }); }
+  }, { id: 'set-cache-clear', title: '清除全部离线缓存' });
+  const cacheSw = switchEl('set-cache-auto', prefs.autoCache !== false, '自动缓存（打开过的书自动存一份）', (on) => {
+    prefs = setPrefs({ autoCache: on });
   });
-
-  const readCard = h('section', { class: 'card set-card' },
-    h('div', { class: 'ctitle' }, '阅读与缓存', h('small', { text: '默认偏好 · 离线阅读' })),
-    h('div', { class: 'rset-label', text: '阅读主题' }), themeRow,
-    h('div', { class: 'rset-row' }, h('span', { class: 'rset-label inline', text: '字号' }), fsMinus, fsVal, fsPlus),
-    h('div', { class: 'rset-label', text: '翻页方式' }), flowRow,
-    h('div', { class: 'set-sub' }),
-    h('div', { class: 'set-subtitle', text: '离线缓存' }),
-    h('p', { class: 'set-desc slim', text: '打开过的 GitHub 书会自动存一份，断网也能读；单本超过 80 MB 不自动缓存。' }),
-    h('div', { class: 'set-inline' }, h('span', { class: 'rset-label inline', text: '自动缓存' }), cacheRow),
-    cacheStatEl,
-    h('div', { class: 'set-actions' }, cacheClearBtn),
-  );
-  // 界面版式只在 H5 浏览器里有意义：APK 恒为手机版式（且不存在桌面侧栏）
-  let layoutBtns = null;
-  let layoutNow = null;
-  if (!IS_NATIVE) {
-    const layoutRow = h('div', { class: 'rset-chips layout-chips', id: 'set-layout-chips' });
-    layoutBtns = LAYOUTS.map((l) => {
-      const b = h('button', { class: 'chip', type: 'button', text: l.name, dataset: { v: l.id }, title: l.hint, onclick: () => setLayoutPref(l.id) });
-      layoutRow.appendChild(b);
-      return [l.id, b];
-    });
-    layoutNow = h('div', { class: 'set-meta', id: 'set-layout-now' });
-    readCard.appendChild(h('div', { class: 'set-sub' }));
-    readCard.appendChild(h('div', { class: 'set-subtitle', text: '界面版式' }));
-    readCard.appendChild(layoutRow);
-    readCard.appendChild(layoutNow);
-  }
-  page.appendChild(readCard);
-
-  // ======== 4) 记录、存储与关于 ========
-  const histBtn = h('button', { class: 'btn soft', type: 'button', id: 'set-history-btn', html: icon('history', 16) + '<span>查看操作记录</span>' });
-  histBtn.addEventListener('click', () => openHistorySheet());
+  const statlineEl = h('div', { class: 'statline', id: 'set-storage' });
+  const histBtn = linkBtn('查看 ›', () => openHistorySheet(), { id: 'set-history-btn', title: '查看操作记录' });
   const hiddenBox = h('div', { class: 'hidden-box', id: 'set-hidden-box' });
-  const storageEl = h('div', { class: 'set-storage', id: 'set-storage' });
-  const techEl = h('div', { class: 'set-storage set-tech', id: 'set-tech' });
-  page.appendChild(h('section', { class: 'card set-card about-card' },
-    h('div', { class: 'ctitle' }, '记录与数据', h('small', { text: '本机数据只在这台设备' })),
-    h('div', { class: 'set-actions' }, histBtn),
-    h('p', { class: 'set-hint', text: '上传、发布、改名、移动、删除都可一键撤销；同步进度与分享消息不算在内。' }),
+  const storeCard = h('section', { class: 'card set-card', id: 'set-card-store' },
+    h('div', { class: 'ctitle' }, '存储与记录'),
+    srow('离线缓存', cacheStatEl, [cacheClearBtn, cacheSw]),
+    statlineEl,
+    srow('操作记录', '上传、发布、改名、移动、删除可一键撤销', histBtn),
     hiddenBox,
-    storageEl,
-    h('details', { class: 'set-fold' },
-      h('summary', { text: '技术信息' }),
-      techEl,
-    ),
-    h('p', { class: 'set-hint', text: IS_NATIVE
-      ? '卸载应用或在系统设置里清除应用数据，会同时清空本机书架、阅读进度与书签；GitHub 书库不受影响。'
-      : '清除浏览器站点数据会同时清空本机书架、阅读进度与书签；GitHub 书库不受影响。' }),
-    h('div', { class: 'set-sub' }),
-    h('div', { class: 'about-row' },
-      h('div', { class: 'about-logo', html: brandMark(44) }),
-      h('div', null,
-        h('div', { class: 'about-name', text: '云屿读书' }),
-        h('div', { class: 'about-ver', text: `v${APP_VERSION} · ${IS_NATIVE ? 'Android 版' : 'H5 预览版'}` }),
-      ),
-    ),
-    h('p', { class: 'set-desc slim', text: '只做「读」这件事的阅读器：书库在 GitHub，书本不随安装包分发，也能读本机文件。' }),
-    h('p', { class: 'set-hint' }, '代码与书库：', h('a', { href: mirrorGithub(REPO_URL), target: '_blank', rel: 'noopener', title: '经 gh-proxy.com 镜像打开', text: 'github.com/OblivionCH/yunyu-reader（镜像）' })),
-    h('div', { id: 'updater-body' }),
-  ));
+  );
 
-  setUi = { statusEl, metaEl, storageEl, techEl, syncPrefsUi, layoutBtns, layoutNow, syncStatusEl, cacheStatEl, cacheClearBtn, userNowEl, userBtn, userListEl, hiddenBox };
+  // ======== 4) 关于与更新 ========
+  const appVerEl = h('div', { class: 'appver' }, `v${APP_VERSION} · ${IS_NATIVE ? 'Android 版' : 'H5 预览版'} · `, h('span', { id: 'upd-status-text', text: '未检查' }));
+  const checkTopBtn = h('button', { class: 'mini brand', type: 'button', id: 'upd-check-top', text: '检查更新' });
+  checkTopBtn.addEventListener('click', () => {
+    try {
+      if (window.Updater && typeof window.Updater.check === 'function') window.Updater.check(false);
+      else toast('当前环境不支持应用内更新', { type: 'info' });
+    } catch (e) { toast(`检查更新失败：${(e && e.message) || e}`, { type: 'error' }); }
+  });
+  const techEl = h('div', { class: 'set-tech', id: 'set-tech' });
+  const aboutCard = h('section', { class: 'card set-card about-card', id: 'set-card-about' },
+    h('div', { class: 'ctitle' }, '关于与更新'),
+    h('div', { class: 'approw' },
+      h('div', { class: 'logo', html: brandMark(44) }),
+      h('div', { class: 'appinfo' }, h('div', { class: 'appname', text: '云屿读书' }), appVerEl),
+      checkTopBtn,
+    ),
+    h('div', { id: 'updater-body' }),
+    h('p', { class: 'desc', text: '只做「读」这件事的阅读器：书库在 GitHub，书本不随安装包分发，也能读本机文件。' }),
+    h('div', { class: 'srow top-line' },
+      h('div', { class: 'srow-main' }, h('div', { class: 'srow-t', text: '代码与书库' })),
+      h('div', { class: 'srow-r' }, h('a', { class: 'link', href: mirrorGithub(REPO_URL), target: '_blank', rel: 'noopener', title: '经 gh-proxy.com 镜像打开', text: 'GitHub 仓库（镜像）↗' })),
+    ),
+    h('details', { class: 'set-fold' },
+      h('summary', {}, h('span', { text: '技术信息' }), h('small', { text: '同步路径 · 缓存规则 · Token · 卸载说明' })),
+      techEl,
+      h('p', { class: 'set-hint', text: IS_NATIVE
+        ? '卸载应用或在系统设置里清除应用数据，会同时清空本机书架、阅读进度与书签；GitHub 书库不受影响。'
+        : '清除浏览器站点数据会同时清空本机书架、阅读进度与书签；GitHub 书库不受影响。' }),
+    ),
+  );
+
+  // 桌面两列：左列「书库与账号 / 阅读」，右列「存储与记录 / 关于与更新」；手机端 .set-col 为 display:contents 单列自然排列
+  page.append(
+    h('div', { class: 'set-col' }, libCard, readCard),
+    h('div', { class: 'set-col' }, storeCard, aboutCard),
+  );
+
+  setUi = { statusEl, testBtn, libNameEl, libSubEl, syncPrefsUi, layoutBtns, layoutNow, syncStatusEl, syncSw, cacheStatEl, cacheClearBtn, cacheSw, userNowEl, userNameEl, userAvaEl, userBtn, hiddenBox, statlineEl, techEl };
   renderSettingsStatus();
   renderHiddenBox();
   updateSettingsLive();
   updateLayoutUi();
 }
 
-/** 设置页「本机隐藏」：列出被隐藏的书并可恢复（只影响本机显示，云端/缓存都保留） */
+/** 设置页「本机隐藏」：有隐藏书时才出现，列出并可单本/全部恢复（只影响本机显示，云端/缓存都保留） */
 function renderHiddenBox() {
   const box = setUi.hiddenBox;
   if (!box) return;
   box.innerHTML = '';
   const keys = Array.from(state.hidden);
-  const head = h('div', { class: 'hidden-head' },
-    h('span', { text: `本机隐藏 ${keys.length} 本（不删 GitHub 内容与缓存）` }),
+  box.hidden = keys.length === 0;
+  if (!keys.length) return;
+  const head = h('div', { class: 'hidhead' },
+    h('span', {}, '本机隐藏 ', h('b', { text: String(keys.length) }), ' 本', h('em', { text: '不删云端内容与缓存' })),
   );
-  if (keys.length > 1) {
-    head.appendChild(h('button', { class: 'link-btn strong', type: 'button', text: '全部恢复', onclick: () => unhideAll() }));
-  }
+  if (keys.length > 1) head.appendChild(h('button', { class: 'link', type: 'button', text: '全部恢复', onclick: () => unhideAll() }));
   box.appendChild(head);
-  if (!keys.length) {
-    box.appendChild(h('div', { class: 'hidden-empty', text: '没有隐藏的书。在 GitHub 书的「⋯」菜单里选「从本机书架隐藏」，只让这台设备不显示，云端与离线缓存都保留。' }));
-    return;
-  }
   keys.forEach((key) => {
     const b = findBook(key);
     const name = b ? b.title : (key.startsWith('gh:') ? basename(key.slice(3)) : key);
-    const src = b ? (b.source === 'local' ? '本机' : b.personal ? '我的上传' : 'GitHub 书库') : '当前书架没有这本书';
+    const src = b ? (b.source === 'local' ? '本机' : b.personal ? '我的上传' : 'GitHub') : '已不在书架';
     box.appendChild(h('div', { class: 'hidden-row' },
       h('span', { class: 'hidden-name', text: name, title: key }),
       h('span', { class: 'hidden-src', text: src }),
@@ -2596,11 +2565,13 @@ function renderSettingsStatus() {
 }
 
 async function updateSettingsLive() {
-  if (!setUi.metaEl) return;
-  if (state.ghStatus === 'loading') setUi.metaEl.textContent = '正在同步书架…';
-  else if (state.ghStatus === 'error') setUi.metaEl.textContent = `最近同步失败：${state.ghError}`;
-  else if (state.ghCacheTs) setUi.metaEl.textContent = `最近同步：${formatRelTime(state.ghCacheTs)} · 书库 ${state.gh.length} 本${state.ghFromCache ? '（缓存）' : ''}`;
-  else setUi.metaEl.textContent = '尚未同步';
+  if (!setUi.libSubEl) return;
+  const c = getGH();
+  if (setUi.libNameEl) setUi.libNameEl.textContent = `${c.owner}/${c.repo}`;
+  const conn = state.ghStatus === 'ok' ? '已连接' : state.ghStatus === 'loading' ? '同步中…' : state.ghStatus === 'error' ? '连接失败' : '未连接';
+  const tok = hasCustomToken() ? '自定义 Token' : (hasBuiltinToken() ? '内置默认 Token' : '未填 Token');
+  setUi.libSubEl.textContent = `${c.branch} 分支 · ${c.dir}/ · ${conn} · ${state.gh.length} 本书`;
+  setUi.libSubEl.appendChild(h('span', { class: 'lib-token', text: ` · ${tok}` }));
   updateSyncUi();
   renderUserUi();
   renderHiddenBox();
@@ -2618,28 +2589,28 @@ async function updateSettingsLive() {
     let cs = { count: 0, size: 0 };
     try { cs = await cacheStats(); } catch { /* ignore */ }
     if (setUi.cacheStatEl) {
-      setUi.cacheStatEl.textContent = cs.count
-        ? `已缓存 ${cs.count} 本 · 共 ${formatBytes(cs.size)}（上限约 400 MB，超出后自动淘汰最旧的）`
-        : '还没有离线缓存';
+      setUi.cacheStatEl.textContent = `已缓存 ${cs.count} 本 · ${formatBytes(cs.size)} · 打开过的书自动存一份`;
     }
     if (setUi.cacheClearBtn) setUi.cacheClearBtn.disabled = cs.count === 0;
-    // 普通用户只看三项；其余技术细节收在「技术信息」折叠里
-    const rows = [
-      ['本机书架', `${state.local.length} 本${size ? ' · ' + formatBytes(size) : ''}`],
-      ['离线缓存', `${cs.count} 本${cs.size ? ' · ' + formatBytes(cs.size) : ''}`],
-    ];
-    if (used) rows.push([IS_NATIVE ? '应用数据' : '数据占用', `${IS_NATIVE ? '已用约' : '站点已用约'} ${used}`]);
+    if (setUi.statlineEl) {
+      setUi.statlineEl.innerHTML = '';
+      setUi.statlineEl.appendChild(h('span', {}, '本机书架 ', h('b', { text: String(state.local.length) }), ` 本${size ? ' · ' + formatBytes(size) : ''}`));
+      if (used) {
+        setUi.statlineEl.appendChild(h('span', { class: 'sep' }));
+        setUi.statlineEl.appendChild(h('span', {}, IS_NATIVE ? '应用数据 ' : '站点占用 ', h('b', { text: used })));
+      }
+    }
+    // 普通用户只看摘要；其余技术细节收在「技术信息」折叠里
     const techRows = [
       ['本机书存放位置', IS_NATIVE ? '应用数据目录（IndexedDB）' : '浏览器 IndexedDB'],
-      ['GitHub 书库', `${getGH().owner}/${getGH().repo} · ${getGH().dir}/`],
+      ['GitHub 书库', `${c.owner}/${c.repo} · ${c.dir}/`],
       ['当前用户', state.user ? `${state.user} · 个人上传区 books/${personalDir(state.user)}/` : '未设置'],
       ['同步文件', state.user ? `.reader/${state.user}/state.json` : `默认空间 .reader/${getSyncCfg().space}/state.json`],
+      ['离线缓存规则', '打开过的 GitHub 书自动存一份，单本超过 80 MB 不自动缓存'],
       ['注册用户', `${Object.keys((state.registry && state.registry.users) || {}).length} 人 · .reader/_users.json`],
       ['分享消息', `${Object.keys(state.msgs || {}).length} 条 · 缓存于本机`],
       ['阅读进度与书签', IS_NATIVE ? '保存在本机应用数据' : '保存在本机浏览器存储（localStorage）'],
     ];
-    setUi.storageEl.innerHTML = '';
-    rows.forEach(([k, v]) => setUi.storageEl.appendChild(h('div', { class: 'kv' }, h('span', { class: 'kv-k', text: k }), h('span', { class: 'kv-v', text: v }))));
     if (setUi.techEl) {
       setUi.techEl.innerHTML = '';
       techRows.forEach(([k, v]) => setUi.techEl.appendChild(h('div', { class: 'kv' }, h('span', { class: 'kv-k', text: k }), h('span', { class: 'kv-v', text: v }))));
@@ -2648,18 +2619,26 @@ async function updateSettingsLive() {
 }
 
 function updateSyncUi() {
+  const cfg = getSyncCfg();
+  if (setUi.syncSw) {
+    setUi.syncSw.classList.toggle('on', !!cfg.enabled);
+    setUi.syncSw.setAttribute('aria-checked', cfg.enabled ? 'true' : 'false');
+  }
   const el = setUi.syncStatusEl;
   if (!el) return;
-  const cfg = getSyncCfg();
   const st = getSyncStatus();
-  if (!cfg.enabled) { el.textContent = '同步已关闭（进度与书签只保存在本机）'; return; }
-  if (!getGH().token) { el.textContent = '还没有填写 Token：填写后即可把进度与书签同步到 GitHub'; return; }
-  if (st && st.syncing) { el.textContent = '正在同步…'; return; }
-  if (!st || !st.at) { el.textContent = '尚未同步'; return; }
-  const when = formatRelTime(st.at);
-  if (st.skipped) el.textContent = `最近：${st.message || '已跳过'}（${when}）`;
-  else if (st.ok) el.textContent = `最近同步：${when} · ${st.message || '已同步'}${st.path ? ' · ' + st.path : ''}`;
-  else el.textContent = `同步失败（${when}）：${st.message || '未知错误'}`;
+  let tail;
+  if (!cfg.enabled) tail = '同步已关闭（进度与书签只保存在本机）';
+  else if (!getGH().token) tail = '未填 Token，暂不同步';
+  else if (st && st.syncing) tail = '正在同步…';
+  else if (!st || !st.at) tail = '尚未同步';
+  else {
+    const when = formatRelTime(st.at);
+    if (st.skipped) tail = `最近：${st.message || '已跳过'}（${when}）`;
+    else if (st.ok) tail = `${st.changed ? '已同步' : '已是最新'} ${when}`;
+    else tail = `同步失败（${when}）：${st.message || '未知错误'}`;
+  }
+  el.textContent = `阅读进度与书签 · ${tail}`;
 }
 
 boot().catch((e) => {

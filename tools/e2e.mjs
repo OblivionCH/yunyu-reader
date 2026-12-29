@@ -483,6 +483,12 @@ async function main() {
     await ev(`Array.from(document.querySelectorAll('.tab'))[1].click(); return true`);
     await waitFor(`document.querySelector('#view-settings.active')`, 3000, 'settings view');
     check(await ev(`return !!document.querySelector('#settings-page .set-card #set-status')`), '设置页渲染（GitHub 配置卡）');
+    check(await ev(`
+      const cards = ['set-card-lib', 'set-card-read', 'set-card-store', 'set-card-about'].map(id => document.getElementById(id));
+      const sws = ['set-sync-enabled', 'set-autosync', 'set-cache-auto'].map(id => document.getElementById(id));
+      return cards.every(Boolean) && sws.every(b => b && b.tagName === 'BUTTON' && b.getAttribute('role') === 'switch' && b.getAttribute('aria-checked') === (b.classList.contains('on') ? 'true' : 'false'));`), '设置页 4 张卡片（书库与账号 / 阅读 / 存储与记录 / 关于与更新）且开关为 role=switch');
+    check(await ev(`return document.querySelectorAll('#settings-page .set-card .ctitle').length === 4 && !document.querySelector('#settings-page .ctitle small') && !document.getElementById('set-user-list') && !document.getElementById('set-sync-space')`), '设置页精简：无卡片小字标题、无已注册用户列表、无同步空间输入框');
+    check(await ev(`return document.getElementById('set-hidden-box').hidden === true && document.getElementById('set-autosync').getAttribute('aria-checked') === 'false'`), '没有隐藏书时不显示隐藏区；自动同步默认关闭');
     const defGH = await ev(`return { o: document.querySelector('#settings-page .ui-input') ? true : false }`);
     check(defGH.o, '设置页表单字段存在');
     const linkInfo = await ev(`return {
@@ -625,8 +631,11 @@ async function main() {
       await waitFor(`document.querySelector('#set-user-now') && document.querySelector('#set-user-now').textContent.includes('_users/e2e-alice')`, 15000, 'user settings card updated');
       check(true, '设置用户名成功：个人上传区 = books/_users/e2e-alice/');
       check(await ev(`return window.YY.sync.cfg().space === 'e2e-alice'`), '同步空间跟随用户名（.reader/e2e-alice/state.json）');
-      await waitFor(`!!document.querySelector('#set-user-list .user-row.me')`, 8000, 'user list rendered');
-      check(await ev(`return document.querySelector('#set-user-list .user-row.me').textContent.includes('e2e-alice')`), '设置页显示已注册用户名单（标出「我」）');
+      await ev(`document.getElementById('set-user-btn').click(); return true`);
+      await waitFor(`!!document.querySelector('#user-list-dialog .user-row.me')`, 8000, 'user list in dialog');
+      check(await ev(`return document.querySelector('#user-list-dialog .user-row.me').textContent.includes('e2e-alice') && !document.querySelector('#settings-page .user-list')`), '已注册用户名单收进「修改用户名」弹窗（标出「我」）');
+      await ev(`document.getElementById('user-name-skip').click(); return true`);
+      await sleep(300);
       const takenKind = await ev(`
         try { await window.YY.user.claim('E2E-ALICE'); return 'no-error'; } catch (e) { return e.kind || e.message; }`);
       check(takenKind === 'taken', `用户名查重：大小写不同的同名被占用（${takenKind}）`);
@@ -940,10 +949,13 @@ async function main() {
       await waitFor(`document.querySelector('#view-settings.active')`, 3000, 'settings for hidden');
       await waitFor(`document.querySelector('#set-hidden-box .hidden-row')`, 4000, 'hidden list rendered');
       check(await ev(`return document.querySelector('#set-hidden-box .hidden-row .hidden-name').textContent === '欢迎使用云屿读书'`), '设置页「记录与数据」列出本机隐藏的书');
+      await ev(`document.getElementById('set-hidden-box').scrollIntoView({ block: 'center' }); return true`);
+      await sleep(350);
       await shot('31-settings-hidden');
       await ev(`document.querySelector('#set-hidden-box .hidden-row .hidden-act').click(); return true`);
       await waitFor(`!window.YY.state.hidden.has(${JSON.stringify(welcomeKey)})`, 4000, 'welcome restored');
       check(!(await ev(`return JSON.parse(localStorage.getItem('yy_reader_hidden') || '[]').includes(${JSON.stringify(welcomeKey)})`)), '点「恢复」后隐藏记录被移除');
+      check(await ev(`return document.getElementById('set-hidden-box').hidden === true`), '全部恢复后设置页隐藏区自动收起');
       await ev(`Array.from(document.querySelectorAll('.tab'))[0].click(); return true`);
       await waitFor(`document.querySelector('#view-shelf.active') && document.querySelector('.book[data-key="${welcomeKey}"]')`, 4000, 'welcome back on shelf');
       check(true, '恢复后书重新出现在书架（云端内容与缓存未受影响）');
@@ -973,10 +985,11 @@ async function main() {
       // (4) 设置开启「导入后自动同步」→ 导入即自动上传并合并
       await ev(`Array.from(document.querySelectorAll('.tab'))[1].click(); return true`);
       await waitFor(`document.querySelector('#view-settings.active')`, 3000, 'settings for autosync');
-      await ev(`document.querySelector('#set-autosync .chip[data-v="on"]').click(); return true`);
+      await ev(`document.getElementById('set-autosync').click(); return true`);
       check(await ev(`
         const st = await import('./js/store.js');
-        return st.getPrefs().autoSyncLocal === true && document.querySelector('#set-autosync .chip[data-v="on"]').classList.contains('active');`), '设置页可开启「导入后自动同步」（默认关闭）');
+        const sw = document.getElementById('set-autosync');
+        return st.getPrefs().autoSyncLocal === true && sw.classList.contains('on') && sw.getAttribute('aria-checked') === 'true';`), '设置页开关可开启「导入后自动同步」（默认关闭）');
       await ev(`Array.from(document.querySelectorAll('.tab'))[0].click(); return true`);
       await waitFor(`document.querySelector('#view-shelf.active')`, 3000, 'shelf for autosync');
       await importLocalRoot(['自动同步.txt']);
@@ -984,10 +997,11 @@ async function main() {
       check(true, '开启自动同步后：导入本机书自动上传并合并（无冲突弹窗）');
       await ev(`Array.from(document.querySelectorAll('.tab'))[1].click(); return true`);
       await waitFor(`document.querySelector('#view-settings.active')`, 3000, 'settings for autosync off');
-      await ev(`document.querySelector('#set-autosync .chip[data-v="off"]').click(); return true`);
+      await ev(`document.getElementById('set-autosync').click(); return true`);
       check(await ev(`
         const st = await import('./js/store.js');
-        return st.getPrefs().autoSyncLocal === false;`), '关闭「导入后自动同步」恢复默认关');
+        const sw = document.getElementById('set-autosync');
+        return st.getPrefs().autoSyncLocal === false && !sw.classList.contains('on') && sw.getAttribute('aria-checked') === 'false';`), '关闭「导入后自动同步」恢复默认关');
       await ev(`Array.from(document.querySelectorAll('.tab'))[0].click(); return true`);
       await waitFor(`document.querySelector('#view-shelf.active')`, 3000, 'shelf after autosync');
       await ev(`window.YY.state.source = 'all'; window.YY.state.folder = 'all'; window.YY.state.query = ''; window.YY.renderAll(); return true`);
@@ -1172,9 +1186,13 @@ async function main() {
     // 设置页（桌面）：界面版式三态切换
     await ev(`document.getElementById('side-tab-settings').click(); return true`);
     await waitFor(`document.querySelector('#view-settings.active')`, 3000, 'desktop settings view');
-    check(await ev(`return !!document.querySelector('#set-layout-chips') && document.querySelectorAll('#set-layout-chips .chip').length === 3`), '设置页出现「界面版式」三态切换');
-    check(await ev(`return !!document.getElementById('set-sync-space') && !!document.getElementById('set-sync-enabled') && !!document.getElementById('set-cache-auto') && !!document.getElementById('set-cache-stats')`), '设置页出现「进度与书签云同步」「离线缓存」卡片');
+    check(await ev(`return !!document.querySelector('#set-layout-chips') && document.querySelectorAll('#set-layout-chips .seg-btn').length === 3`), '设置页出现「界面版式」三态切换');
+    check(await ev(`return !!document.getElementById('set-sync-enabled') && !!document.getElementById('set-cache-auto') && !!document.getElementById('set-cache-stats') && !!document.getElementById('set-layout-now') && !document.getElementById('set-sync-space')`), '设置页出现「云同步」「离线缓存」开关与统计（同步空间不再单独设置）');
     check(await ev(`return /当前生效：桌面版式/.test(document.getElementById('set-layout-now').textContent)`), '设置页显示「当前生效：桌面版式」');
+    const setCols = await ev(`
+      const box = (id) => { const r = document.getElementById(id).getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width) }; };
+      return { lib: box('set-card-lib'), read: box('set-card-read'), store: box('set-card-store'), about: box('set-card-about'), head: getComputedStyle(document.querySelector('.set-head')).display };`);
+    check(setCols.lib.x === setCols.read.x && setCols.store.x === setCols.about.x && setCols.store.x > setCols.lib.x + setCols.lib.w - 4 && setCols.read.y > setCols.lib.y && setCols.about.y > setCols.store.y && setCols.head !== 'none', `桌面设置页两列排布（左列 x=${setCols.lib.x}，右列 x=${setCols.store.x}，页头显示）`);
     // 默认阅读偏好的主题按钮可点击（验证 const 重赋值修复）
     await ev(`Array.from(document.querySelectorAll('#settings-page .settings-themes .rset-theme')).find(b => b.textContent.includes('羊皮')).click(); return true`);
     check(await ev(`return JSON.parse(localStorage.getItem('yy_reader_prefs')).theme === 'sepia'`), '设置页默认主题可切换（羊皮）');
@@ -1182,15 +1200,15 @@ async function main() {
     await sleep(350);
     await shot('23-desktop-settings');
     // 切到手机版式：电脑上出现手机框
-    await ev(`Array.from(document.querySelectorAll('#set-layout-chips .chip')).find(b => b.textContent === '手机版式').click(); return true`);
+    await ev(`Array.from(document.querySelectorAll('#set-layout-chips .seg-btn')).find(b => b.textContent === '手机版式').click(); return true`);
     await waitFor(`document.documentElement.dataset.layout === 'phone'`, 4000, 'phone layout applied');
-    check(await ev(`return document.querySelector('#set-layout-chips .chip.active') && document.querySelector('#set-layout-chips .chip.active').textContent === '手机版式'`), '「手机版式」chip 高亮，偏好已切换');
+    check(await ev(`return document.querySelector('#set-layout-chips .seg-btn.active') && document.querySelector('#set-layout-chips .seg-btn.active').textContent === '手机版式'`), '「手机版式」分段按钮高亮，偏好已切换');
     const phoneBox = await ev(`
       const r = document.getElementById('app').getBoundingClientRect();
       return { w: Math.round(r.width), side: getComputedStyle(document.getElementById('side-nav')).display, tabbar: getComputedStyle(document.getElementById('tabbar')).display };`);
     check(phoneBox.w <= 480 && phoneBox.side === 'none' && phoneBox.tabbar !== 'none', `切到手机版式：电脑上显示手机框（宽 ${phoneBox.w}px，侧栏隐藏、底部页签恢复）`);
     await shot('24-desktop-phone-frame');
-    await ev(`Array.from(document.querySelectorAll('#set-layout-chips .chip')).find(b => b.textContent === '桌面版式').click(); return true`);
+    await ev(`Array.from(document.querySelectorAll('#set-layout-chips .seg-btn')).find(b => b.textContent === '桌面版式').click(); return true`);
     await waitFor(`document.documentElement.dataset.layout === 'desktop'`, 4000, 'desktop layout restored');
     check(await ev(`return getComputedStyle(document.getElementById('side-nav')).display !== 'none' && getComputedStyle(document.getElementById('tabbar')).display === 'none'`), '切回桌面版式：侧栏恢复、页签隐藏');
 

@@ -351,28 +351,42 @@
   function render() {
     renderBanner();
     const body = document.getElementById('updater-body');
-    if (!body) return;
+    // 宿主设置页提供版本行（#upd-status-text）与「检查更新」按钮（#upd-check-top）时，模块只渲染动态区域
+    const hostControls = !!document.getElementById('upd-check-top');
     const local = localVersion.replace(/^v/, '');
     const newer = isNewer(current);
+    const pct = Math.max(0, Math.min(100, Number(status.percent) || 0));
+    const stateLabel = status.state === 'checking' ? '检查中…'
+      : status.state === 'latest' ? '已是最新'
+      : status.state === 'available' ? `发现新版本 v${current ? current.version : ''}`
+      : status.state === 'downloading' ? (pct > 0 ? `下载中 ${pct}%` : '准备下载…')
+      : status.state === 'ready-install' ? '等待安装授权'
+      : status.state === 'done' ? '已下载，待安装'
+      : status.state === 'error' ? '检查失败'
+      : '未检查';
+    const verEl = document.getElementById('upd-status-text');
+    if (verEl) verEl.textContent = stateLabel;
+    if (!body) return;
     const source = current ? (current._source || '').replace(/^https?:\/\//, '').split('/')[0] : '';
-    let html = `<div class="upd-row"><span>当前版本</span><b>v${esc(local)}</b></div>`;
+    let html = '';
+    if (!hostControls) html += `<div class="upd-row"><span>当前版本</span><b>v${esc(local)}</b></div>`;
     if (current && newer) {
       html += `<div class="upd-card"><div class="upd-card-head"><b>发现新版本 v${esc(current.version)}</b>
         ${source ? `<small>${esc(source)}</small>` : ''}</div>
         ${current.notes ? `<p class="muted small">${esc(current.notes).replace(/\n/g, '<br>')}</p>` : ''}</div>`;
     }
     if (status.state === 'downloading') {
-      const pct = Math.max(0, Math.min(100, Number(status.percent) || 0));
       html += `<div class="upd-row"><span>${esc(status.message)}${status.mirror ? ' · ' + esc(status.mirror) : ''}</span><b>${pct > 0 ? pct + '%' : '准备中…'}</b></div>
         <div class="upd-progress${pct > 0 ? '' : ' indet'}"><div style="width:${pct > 0 ? pct : 30}%"></div></div>`;
-    } else if (status.message) {
+    } else if (status.message && (!hostControls || status.state === 'ready-install' || status.state === 'done' || status.state === 'error' || status.state === 'idle')) {
       html += `<p class="muted small">${esc(status.message)}</p>`;
     }
     const primary = status.state === 'downloading' ? '' :
       status.state === 'ready-install' ? '<button class="btn" id="upd-install">继续安装</button>' :
       newer ? '<button class="btn" id="upd-download">下载并安装</button>' : '';
-    html += `<div class="btn-grid" style="margin-top:8px"><button class="btn secondary" id="upd-check">检查更新</button>${primary}</div>
-      <label class="check-line"><input type="checkbox" id="upd-auto" ${autoEnabled() ? 'checked' : ''}><span>自动检查并下载新版本</span></label>`;
+    const checkBtn = hostControls ? '' : '<button class="btn secondary" id="upd-check">检查更新</button>';
+    if (checkBtn || primary) html += `<div class="btn-grid" style="margin-top:8px">${checkBtn}${primary}</div>`;
+    html += `<label class="check-line"><input type="checkbox" id="upd-auto" ${autoEnabled() ? 'checked' : ''}><span>自动检查并下载新版本</span></label>`;
 
     const mirrors = getMirrors();
     html += `<details class="upd-adv"><summary>高级设置（GitHub 镜像与更新源）</summary>
